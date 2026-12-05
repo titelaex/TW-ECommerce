@@ -11,8 +11,8 @@ import java.util.stream.Collectors;
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
-    @ExceptionHandler(CategoryNotFoundException.class)
-    ProblemDetail handleCategoryNotFound(CategoryNotFoundException e) {
+    @ExceptionHandler({CategoryNotFoundException.class, ProductNotFoundException.class})
+    ProblemDetail handleNotFound(RuntimeException e) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, e.getMessage());
     }
 
