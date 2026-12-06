@@ -4,9 +4,17 @@ server:
 spring:
   application:
     name: cart-service
+  config:
+    # Setarile locale stau in cart-service/.env, ignorat de git. Vezi .env.example.
+    import: optional:file:.env[.properties],optional:file:cart-service/.env[.properties]
+  http:
+    client:
+      # product-service blocat nu blocheaza si cosul
+      connect-timeout: 2s
+      read-timeout: 3s
   datasource:
-    # In docker-compose: jdbc:postgresql://carts-db:5432/carts_db. Implicit: PostgreSQL-ul local din docker-compose.
-    url: ${DB_URL:jdbc:postgresql://localhost:5433/carts_db}
+    # In docker-compose: carts-db:5432. Implicit: containerul carts-db publicat pe host de docker-compose.dev.yml.
+    url: ${DB_URL:jdbc:postgresql://localhost:5440/carts_db}
     username: ${DB_USER:postgres}
     password: ${DB_PASSWORD:postgres}
   jpa:
@@ -20,8 +28,8 @@ product-service:
 
 eureka:
   client:
-    # Oprit pana exista discovery-server; pune EUREKA_ENABLED=true cand il aveti.
-    enabled: ${EUREKA_ENABLED:false}
+    # Oprit pana exista discovery-server; EUREKA_CLIENT_ENABLED=true cand il aveti.
+    enabled: ${EUREKA_CLIENT_ENABLED:false}
     service-url:
       defaultZone: ${EUREKA_URL:http://localhost:8761/eureka}
   instance:
