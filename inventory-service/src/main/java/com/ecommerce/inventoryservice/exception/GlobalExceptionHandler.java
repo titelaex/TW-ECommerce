@@ -11,8 +11,8 @@ import java.util.stream.Collectors;
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
-    @ExceptionHandler(InventoryNotFoundException.class)
-    ProblemDetail handleNotFound(InventoryNotFoundException e) {
+    @ExceptionHandler({InventoryNotFoundException.class, ReservationNotFoundException.class})
+    ProblemDetail handleNotFound(RuntimeException e) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, e.getMessage());
     }
 
@@ -21,8 +21,8 @@ public class GlobalExceptionHandler {
         return ProblemDetail.forStatusAndDetail(HttpStatus.FORBIDDEN, e.getMessage());
     }
 
-    @ExceptionHandler(InvalidStockException.class)
-    ProblemDetail handleConflict(InvalidStockException e) {
+    @ExceptionHandler({InvalidStockException.class, InsufficientStockException.class})
+    ProblemDetail handleConflict(RuntimeException e) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
     }
 
