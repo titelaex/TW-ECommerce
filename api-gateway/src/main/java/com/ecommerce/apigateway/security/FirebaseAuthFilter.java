@@ -40,6 +40,9 @@ public class FirebaseAuthFilter implements WebFilter, Ordered {
     /** Catalogul se poate rasfoi fara cont, dar doar pentru citire. */
     private static final List<String> PUBLIC_GET_PREFIXES = List.of("/api/products", "/api/categories");
 
+    /** Cai GET de sub prefixele publice care au nevoie de utilizator (produsele vanzatorului logat). */
+    private static final List<String> PRIVATE_GET_PATHS = List.of("/api/products/mine");
+
     private final TokenVerifier verifier;
     private final boolean devMode;
 
@@ -66,11 +69,12 @@ public class FirebaseAuthFilter implements WebFilter, Ordered {
                 .build();
         ServerWebExchange cleanExchange = exchange.mutate().request(stripped).build();
 
-        if (isPublicRoute(stripped.getPath().value(), stripped.getMethod())) {
+        String authHeader = stripped.getHeaders().getFirst(HttpHeaders.AUTHORIZATION);
+        if (authHeader == null && isPublicRoute(stripped.getPath().value(), stripped.getMethod())) {
+            // Ruta publica fara token: merge mai departe anonim. Daca vine totusi un token, il verificam
+            // ca pe orice ruta, ca microserviciul sa primeasca identitatea (ex. un vanzator logat).
             return chain.filter(cleanExchange);
         }
-
-        String authHeader = stripped.getHeaders().getFirst(HttpHeaders.AUTHORIZATION);
         if (authHeader == null || !authHeader.startsWith(BEARER)) {
             return unauthorized(cleanExchange, "Lipseste header-ul Authorization: Bearer <token>");
         }
@@ -125,8 +129,9 @@ public class FirebaseAuthFilter implements WebFilter, Ordered {
         if (PUBLIC_PATHS.contains(path)) {
             return true;
         }
-        return HttpMethod.GET.equals(method) && PUBLIC_GET_PREFIXES.stream()
-                .anyMatch(prefix -> path.equals(prefix) || path.startsWith(prefix + "/"));
+        return HttpMethod.GET.equals(method)
+                && !PRIVATE_GET_PATHS.contains(path)
+                && PUBLIC_GET_PREFIXES.stream().anyMatch(prefix -> path.equals(prefix) || path.startsWith(prefix + "/"));
     }
 
     private Mono<Void> unauthorized(ServerWebExchange exchange, String message) {

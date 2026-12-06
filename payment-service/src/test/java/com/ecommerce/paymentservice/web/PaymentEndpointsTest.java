@@ -3,6 +3,7 @@ package com.ecommerce.paymentservice.web;
 import com.ecommerce.paymentservice.domain.PaymentStatus;
 import com.ecommerce.paymentservice.dto.PaymentRequest;
 import com.ecommerce.paymentservice.dto.PaymentResponse;
+import com.ecommerce.paymentservice.exception.ForbiddenException;
 import com.ecommerce.paymentservice.exception.InvalidPaymentStateException;
 import com.ecommerce.paymentservice.exception.PaymentNotFoundException;
 import com.ecommerce.paymentservice.service.PaymentService;
@@ -167,8 +168,8 @@ class PaymentEndpointsTest {
     }
 
     @Test
-    void ownerCanReadOwnPayment() throws Exception {
-        when(service.getPaymentById(ID)).thenReturn(succeeded());
+    void userHeadersArePassedToTheAccessCheck() throws Exception {
+        when(service.getPaymentForUser(ID, "user-1", "CUSTOMER")).thenReturn(succeeded());
 
         mvc.perform(get("/api/payments/{id}", ID).header("X-User-Id", "user-1").header("X-User-Role", "CUSTOMER"))
                 .andExpect(status().isOk())
@@ -176,19 +177,17 @@ class PaymentEndpointsTest {
     }
 
     @Test
-    void adminCanReadAnyPayment() throws Exception {
-        when(service.getPaymentById(ID)).thenReturn(succeeded());
-
-        mvc.perform(get("/api/payments/{id}", ID).header("X-User-Id", "admin-1").header("X-User-Role", "ADMIN"))
-                .andExpect(status().isOk());
-    }
-
-    @Test
-    void otherCustomerCannotReadPayment() throws Exception {
-        when(service.getPaymentById(ID)).thenReturn(succeeded());
+    void forbiddenAccessIs403() throws Exception {
+        when(service.getPaymentForUser(ID, "user-2", "CUSTOMER"))
+                .thenThrow(new ForbiddenException("Nu ai acces la aceasta plata"));
 
         mvc.perform(get("/api/payments/{id}", ID).header("X-User-Id", "user-2").header("X-User-Role", "CUSTOMER"))
                 .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void requestWithoutGatewayHeadersIs400() throws Exception {
+        mvc.perform(get("/api/payments/{id}", ID)).andExpect(status().isBadRequest());
     }
 
     @Test

@@ -4,6 +4,7 @@ import com.ecommerce.paymentservice.domain.Payment;
 import com.ecommerce.paymentservice.domain.PaymentStatus;
 import com.ecommerce.paymentservice.dto.PaymentRequest;
 import com.ecommerce.paymentservice.dto.PaymentResponse;
+import com.ecommerce.paymentservice.exception.ForbiddenException;
 import com.ecommerce.paymentservice.exception.PaymentNotFoundException;
 import com.ecommerce.paymentservice.repository.PaymentRepository;
 import com.ecommerce.paymentservice.service.FraudCheckService.FraudCheckResult;
@@ -16,6 +17,13 @@ import org.springframework.transaction.annotation.Transactional;
 import java.util.List;
 import java.util.UUID;
 
+import static com.ecommerce.paymentservice.web.UserHeaders.ROLE_ADMIN;
+
+/**
+ * Plata e simulata: nu exista un procesator extern, decizia o ia FraudCheckService.
+ * O comanda are o singura plata (index unic pe orderId), deci un retry din order-service
+ * primeste plata deja facuta, fara o a doua debitare.
+ */
 @Service
 public class PaymentService {
 
@@ -43,6 +51,7 @@ public class PaymentService {
             payment.markSucceeded("TXN-" + UUID.randomUUID());
         } else {
             payment.markFailed(fraudCheck.rejectionReason());
+            log.info("Plata pentru comanda {} a fost refuzata: {}", req.orderId(), fraudCheck.rejectionReason());
         }
         try {
             return PaymentResponse.from(paymentRepository.saveAndFlush(payment));
@@ -54,9 +63,10 @@ public class PaymentService {
         }
     }
 
+    /** Apelat de order-service la anularea unei comenzi platite. Un al doilea refund nu e o eroare. */
     @Transactional
     public PaymentResponse refundPayment(UUID id, String reason) {
-        Payment payment = paymentRepository.findById(id).orElseThrow(() -> new PaymentNotFoundException(id));
+        Payment payment = load(id);
         if (payment.getStatus() != PaymentStatus.REFUNDED) {
             payment.markRefunded();
             log.info("Plata {} a fost rambursata. Motiv: {}", id, reason);
@@ -65,9 +75,16 @@ public class PaymentService {
     }
 
     public PaymentResponse getPaymentById(UUID id) {
-        return paymentRepository.findById(id)
-                .map(PaymentResponse::from)
-                .orElseThrow(() -> new PaymentNotFoundException(id));
+        return PaymentResponse.from(load(id));
+    }
+
+    /** Pentru client (prin gateway): plata o vede doar cumparatorul care a facut-o sau un admin. */
+    public PaymentResponse getPaymentForUser(UUID id, String userId, String role) {
+        Payment payment = load(id);
+        if (!payment.getUserId().equals(userId) && !ROLE_ADMIN.equals(role)) {
+            throw new ForbiddenException("Nu ai acces la aceasta plata");
+        }
+        return PaymentResponse.from(payment);
     }
 
     public PaymentResponse getPaymentByOrderId(String orderId) {
@@ -80,5 +97,9 @@ public class PaymentService {
         return paymentRepository.findByUserIdOrderByCreatedAtDesc(userId).stream()
                 .map(PaymentResponse::from)
                 .toList();
+    }
+
+    private Payment load(UUID id) {
+        return paymentRepository.findById(id).orElseThrow(() -> new PaymentNotFoundException(id));
     }
 }

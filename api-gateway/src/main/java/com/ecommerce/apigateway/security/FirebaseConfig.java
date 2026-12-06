@@ -10,9 +10,10 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.util.StringUtils;
 
-import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 @Configuration
 public class FirebaseConfig {
@@ -27,7 +28,13 @@ public class FirebaseConfig {
         }
         GoogleCredentials credentials;
         if (StringUtils.hasText(props.credentialsPath())) {
-            try (InputStream in = new FileInputStream(props.credentialsPath())) {
+            Path keyFile = Path.of(props.credentialsPath());
+            if (!Files.isReadable(keyFile)) {
+                // Fara cheie gateway-ul nu poate verifica token-uri, deci nu porneste (nu lasam cereri neautentificate).
+                throw new IllegalStateException("Cheia Firebase lipseste: " + keyFile.toAbsolutePath()
+                        + ". Puneti acolo cheia de service account sau, doar pentru teste locale, FIREBASE_DEV_MODE=true.");
+            }
+            try (InputStream in = Files.newInputStream(keyFile)) {
                 credentials = GoogleCredentials.fromStream(in);
             }
         } else {

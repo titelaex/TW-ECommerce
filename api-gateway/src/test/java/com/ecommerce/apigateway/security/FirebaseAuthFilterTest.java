@@ -97,6 +97,32 @@ class FirebaseAuthFilterTest {
     }
 
     @Test
+    void catalogReadWithValidTokenStillForwardsIdentity() {
+        var exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/api/products/42")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + VALID)
+                .header(UserHeaders.ID, "hacker"));
+        filter.filter(exchange, chain).block();
+        assertEquals(java.util.List.of("uid-123"), forwarded.get().getRequest().getHeaders().get(UserHeaders.ID));
+    }
+
+    @Test
+    void catalogReadWithInvalidTokenIsRejected() {
+        var exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/api/products")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer nope"));
+        filter.filter(exchange, chain).block();
+        assertEquals(HttpStatus.UNAUTHORIZED, exchange.getResponse().getStatusCode());
+        assertNull(forwarded.get());
+    }
+
+    @Test
+    void sellersOwnProductsNeedToken() {
+        var exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/api/products/mine"));
+        filter.filter(exchange, chain).block();
+        assertEquals(HttpStatus.UNAUTHORIZED, exchange.getResponse().getStatusCode());
+        assertNull(forwarded.get());
+    }
+
+    @Test
     void pathThatOnlyStartsLikeCatalogIsNotPublic() {
         var exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/api/products-admin"));
         filter.filter(exchange, chain).block();

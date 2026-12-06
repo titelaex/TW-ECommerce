@@ -4,193 +4,278 @@ import com.ecommerce.paymentservice.domain.Payment;
 import com.ecommerce.paymentservice.domain.PaymentStatus;
 import com.ecommerce.paymentservice.dto.PaymentRequest;
 import com.ecommerce.paymentservice.dto.PaymentResponse;
+import com.ecommerce.paymentservice.exception.ForbiddenException;
 import com.ecommerce.paymentservice.exception.InvalidPaymentStateException;
 import com.ecommerce.paymentservice.exception.PaymentNotFoundException;
 import com.ecommerce.paymentservice.repository.PaymentRepository;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.math.BigDecimal;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static com.ecommerce.paymentservice.web.UserHeaders.ROLE_ADMIN;
+import static com.ecommerce.paymentservice.web.UserHeaders.ROLE_CUSTOMER;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.mock;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-@DataJpaTest(properties = "spring.jpa.hibernate.ddl-auto=create-drop")
+/**
+ * Teste unitare pentru PaymentService: repository-ul e mock-uit,
+ * deci testele nu au nevoie de PostgreSQL.
+ */
+@ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
 class PaymentServiceTest {
 
-    private static final FraudCheckService FRAUD = new FraudCheckService(new FraudProperties(
-            new BigDecimal("50000"), Map.of("RON", BigDecimal.ONE), Set.of("blocked-user")));
+    private static final String BUYER = "buyer-1";
+    private static final String BLOCKED = "blocked-user";
 
-    @Autowired
-    private PaymentRepository repository;
+    @Mock private PaymentRepository paymentRepository;
+
+    private final FraudCheckService fraudCheckService = new FraudCheckService(new FraudProperties(
+            new BigDecimal("50000"), Map.of("RON", BigDecimal.ONE), Set.of(BLOCKED)));
 
     private PaymentService service;
 
+    /** "Baza de date" a testului: repository-ul mock-uit citeste si scrie aici. */
+    private final Map<UUID, Payment> store = new LinkedHashMap<>();
+
     @BeforeEach
     void setUp() {
-        service = new PaymentService(repository, FRAUD);
+        service = new PaymentService(paymentRepository, fraudCheckService);
+
+        when(paymentRepository.saveAndFlush(any(Payment.class))).thenAnswer(inv -> {
+            Payment p = inv.getArgument(0);
+            ReflectionTestUtils.setField(p, "id", UUID.randomUUID());
+            store.put(p.getId(), p);
+            return p;
+        });
+        when(paymentRepository.findById(any())).thenAnswer(inv -> Optional.ofNullable(store.get(inv.<UUID>getArgument(0))));
+        when(paymentRepository.findByOrderId(anyString())).thenAnswer(inv -> store.values().stream()
+                .filter(p -> p.getOrderId().equals(inv.getArgument(0)))
+                .findFirst());
     }
 
-    private PaymentRequest request(String orderId, String userId) {
+    private static PaymentRequest request(String orderId, String userId) {
         return new PaymentRequest(orderId, userId, new BigDecimal("100.00"), "RON");
     }
 
-    private PaymentStatus storedStatus(UUID id) {
-        return repository.findById(id).orElseThrow().getStatus();
+    private Payment storedPayment(UUID id) {
+        return store.get(id);
     }
 
-    @Test
-    void approvedPaymentIsSavedAsSucceededWithTransactionReference() {
-        PaymentResponse response = service.processPayment(request("order-1", "user-1"));
+    @Nested
+    class ProcessPayment {
 
-        assertEquals(PaymentStatus.SUCCEEDED, response.status());
-        assertNotNull(response.paymentId());
-        assertTrue(response.txnRef().startsWith("TXN-"));
-        assertNull(response.failureReason());
-        assertEquals(PaymentStatus.SUCCEEDED, storedStatus(response.paymentId()));
+        @Test
+        void approvedPaymentIsSavedAsSucceededWithTransactionReference() {
+            PaymentResponse response = service.processPayment(request("order-1", BUYER));
+
+            assertThat(response.status()).isEqualTo(PaymentStatus.SUCCEEDED);
+            assertThat(response.paymentId()).isNotNull();
+            assertThat(response.txnRef()).startsWith("TXN-");
+            assertThat(response.failureReason()).isNull();
+            assertThat(storedPayment(response.paymentId()).getStatus()).isEqualTo(PaymentStatus.SUCCEEDED);
+        }
+
+        @Test
+        void eachApprovedPaymentGetsItsOwnTransactionReference() {
+            String first = service.processPayment(request("order-1", BUYER)).txnRef();
+            String second = service.processPayment(request("order-2", BUYER)).txnRef();
+
+            assertThat(first).isNotEqualTo(second);
+        }
+
+        @Test
+        void rejectedPaymentIsSavedAsFailedWithReason() {
+            PaymentResponse response = service.processPayment(request("order-1", BLOCKED));
+
+            assertThat(response.status()).isEqualTo(PaymentStatus.FAILED);
+            assertThat(response.failureReason()).isEqualTo("Cont blocat");
+            assertThat(response.txnRef()).isNull();
+            assertThat(storedPayment(response.paymentId()).getStatus()).isEqualTo(PaymentStatus.FAILED);
+        }
+
+        @Test
+        void repeatedCallForSameOrderReturnsSamePaymentWithoutSecondCharge() {
+            PaymentResponse first = service.processPayment(request("order-1", BUYER));
+            PaymentResponse second = service.processPayment(request("order-1", BUYER));
+
+            assertThat(second.paymentId()).isEqualTo(first.paymentId());
+            assertThat(second.txnRef()).isEqualTo(first.txnRef());
+            verify(paymentRepository, times(1)).saveAndFlush(any(Payment.class));
+            assertThat(store).hasSize(1);
+        }
+
+        @Test
+        void failedOrderStaysFailedWhenCalledAgain() {
+            PaymentResponse first = service.processPayment(request("order-1", BLOCKED));
+            PaymentResponse second = service.processPayment(request("order-1", BUYER));
+
+            assertThat(second.paymentId()).isEqualTo(first.paymentId());
+            assertThat(second.status()).isEqualTo(PaymentStatus.FAILED);
+            assertThat(store).hasSize(1);
+        }
+
+        /** Doua cereri simultane: a doua pierde la indexul unic si trebuie sa primeasca plata primeia. */
+        @Test
+        void losingConcurrentInsertReturnsTheWinningPayment() {
+            Payment winner = new Payment("order-1", BUYER, new BigDecimal("100.00"), "RON");
+            winner.markSucceeded("TXN-winner");
+            doReturn(Optional.empty(), Optional.of(winner)).when(paymentRepository).findByOrderId("order-1");
+            doThrow(new DataIntegrityViolationException("uq_payments_order_id"))
+                    .when(paymentRepository).saveAndFlush(any(Payment.class));
+
+            PaymentResponse response = service.processPayment(request("order-1", BUYER));
+
+            assertThat(response.txnRef()).isEqualTo("TXN-winner");
+            assertThat(response.status()).isEqualTo(PaymentStatus.SUCCEEDED);
+        }
+
+        @Test
+        void integrityErrorWithoutWinningPaymentIsRethrown() {
+            doReturn(Optional.empty()).when(paymentRepository).findByOrderId("order-1");
+            doThrow(new DataIntegrityViolationException("amount is null"))
+                    .when(paymentRepository).saveAndFlush(any(Payment.class));
+
+            assertThatThrownBy(() -> service.processPayment(request("order-1", BUYER)))
+                    .isInstanceOf(DataIntegrityViolationException.class);
+        }
     }
 
-    @Test
-    void eachApprovedPaymentGetsItsOwnTransactionReference() {
-        String first = service.processPayment(request("order-1", "user-1")).txnRef();
-        String second = service.processPayment(request("order-2", "user-1")).txnRef();
+    @Nested
+    class Refund {
 
-        assertFalse(first.equals(second));
+        @Test
+        void refundMovesSucceededPaymentToRefunded() {
+            UUID id = service.processPayment(request("order-1", BUYER)).paymentId();
+
+            PaymentResponse response = service.refundPayment(id, "comanda anulata");
+
+            assertThat(response.status()).isEqualTo(PaymentStatus.REFUNDED);
+            assertThat(storedPayment(id).getStatus()).isEqualTo(PaymentStatus.REFUNDED);
+        }
+
+        @Test
+        void secondRefundReturnsTheRefundedPayment() {
+            UUID id = service.processPayment(request("order-1", BUYER)).paymentId();
+            service.refundPayment(id, "comanda anulata");
+
+            PaymentResponse response = service.refundPayment(id, "comanda anulata");
+
+            assertThat(response.status()).isEqualTo(PaymentStatus.REFUNDED);
+        }
+
+        @Test
+        void refundOfFailedPaymentIsRejected() {
+            UUID id = service.processPayment(request("order-1", BLOCKED)).paymentId();
+
+            assertThatThrownBy(() -> service.refundPayment(id, "comanda anulata"))
+                    .isInstanceOf(InvalidPaymentStateException.class);
+            assertThat(storedPayment(id).getStatus()).isEqualTo(PaymentStatus.FAILED);
+        }
+
+        @Test
+        void refundOfUnknownPaymentIsNotFound() {
+            assertThatThrownBy(() -> service.refundPayment(UUID.randomUUID(), "comanda anulata"))
+                    .isInstanceOf(PaymentNotFoundException.class);
+        }
     }
 
-    @Test
-    void rejectedPaymentIsSavedAsFailedWithReason() {
-        PaymentResponse response = service.processPayment(request("order-1", "blocked-user"));
+    @Nested
+    class Queries {
 
-        assertEquals(PaymentStatus.FAILED, response.status());
-        assertNull(response.txnRef());
-        assertFalse(response.failureReason().isBlank());
-        assertEquals(PaymentStatus.FAILED, storedStatus(response.paymentId()));
+        @Test
+        void getPaymentByIdReturnsStoredPayment() {
+            UUID id = service.processPayment(request("order-1", BUYER)).paymentId();
+
+            assertThat(service.getPaymentById(id).orderId()).isEqualTo("order-1");
+        }
+
+        @Test
+        void getPaymentByIdOfUnknownPaymentIsNotFound() {
+            assertThatThrownBy(() -> service.getPaymentById(UUID.randomUUID()))
+                    .isInstanceOf(PaymentNotFoundException.class);
+        }
+
+        @Test
+        void getPaymentByOrderIdReturnsThatOrdersPayment() {
+            UUID id = service.processPayment(request("order-1", BUYER)).paymentId();
+            service.processPayment(request("order-2", BUYER));
+
+            assertThat(service.getPaymentByOrderId("order-1").paymentId()).isEqualTo(id);
+        }
+
+        @Test
+        void getPaymentByOrderIdOfUnknownOrderIsNotFound() {
+            assertThatThrownBy(() -> service.getPaymentByOrderId("order-404"))
+                    .isInstanceOf(PaymentNotFoundException.class)
+                    .hasMessageContaining("order-404");
+        }
+
+        @Test
+        void historyKeepsTheRepositoryOrder() {
+            Payment newer = new Payment("order-2", BUYER, new BigDecimal("20.00"), "RON");
+            Payment older = new Payment("order-1", BUYER, new BigDecimal("10.00"), "RON");
+            when(paymentRepository.findByUserIdOrderByCreatedAtDesc(BUYER)).thenReturn(List.of(newer, older));
+
+            List<String> orderIds = service.getPaymentsByUserId(BUYER).stream()
+                    .map(PaymentResponse::orderId)
+                    .toList();
+
+            assertThat(orderIds).containsExactly("order-2", "order-1");
+        }
     }
 
-    @Test
-    void repeatedCallForSameOrderReturnsSamePaymentWithoutSecondRow() {
-        PaymentResponse first = service.processPayment(request("order-1", "user-1"));
-        PaymentResponse second = service.processPayment(request("order-1", "user-1"));
+    @Nested
+    class AccessForUser {
 
-        assertEquals(first.paymentId(), second.paymentId());
-        assertEquals(first.txnRef(), second.txnRef());
-        assertEquals(1, repository.count());
-    }
+        @Test
+        void ownerCanSeeOwnPayment() {
+            UUID id = service.processPayment(request("order-1", BUYER)).paymentId();
 
-    @Test
-    void failedOrderStaysFailedWhenCalledAgain() {
-        PaymentResponse first = service.processPayment(request("order-1", "blocked-user"));
-        PaymentResponse second = service.processPayment(request("order-1", "user-1"));
+            assertThat(service.getPaymentForUser(id, BUYER, ROLE_CUSTOMER).paymentId()).isEqualTo(id);
+        }
 
-        assertEquals(first.paymentId(), second.paymentId());
-        assertEquals(PaymentStatus.FAILED, second.status());
-        assertEquals(1, repository.count());
-    }
+        @Test
+        void adminCanSeeAnyPayment() {
+            UUID id = service.processPayment(request("order-1", BUYER)).paymentId();
 
-    /** Doua cereri simultane: a doua pierde la indexul unic si trebuie sa primeasca plata primeia. */
-    @Test
-    void losingConcurrentInsertReturnsTheWinningPayment() {
-        PaymentRepository racingRepository = mock(PaymentRepository.class);
-        Payment winner = new Payment("order-1", "user-1", new BigDecimal("100.00"), "RON");
-        winner.markSucceeded("TXN-winner");
-        when(racingRepository.findByOrderId("order-1")).thenReturn(Optional.empty(), Optional.of(winner));
-        when(racingRepository.saveAndFlush(any(Payment.class)))
-                .thenThrow(new DataIntegrityViolationException("uq_payments_order_id"));
+            assertThat(service.getPaymentForUser(id, "admin-1", ROLE_ADMIN).paymentId()).isEqualTo(id);
+        }
 
-        PaymentResponse response = new PaymentService(racingRepository, FRAUD)
-                .processPayment(request("order-1", "user-1"));
+        @Test
+        void otherCustomerIsForbidden() {
+            UUID id = service.processPayment(request("order-1", BUYER)).paymentId();
 
-        assertEquals("TXN-winner", response.txnRef());
-    }
+            assertThatThrownBy(() -> service.getPaymentForUser(id, "buyer-2", ROLE_CUSTOMER))
+                    .isInstanceOf(ForbiddenException.class);
+        }
 
-    @Test
-    void refundMovesSucceededPaymentToRefunded() {
-        UUID id = service.processPayment(request("order-1", "user-1")).paymentId();
-
-        PaymentResponse response = service.refundPayment(id, "comanda anulata");
-
-        assertEquals(PaymentStatus.REFUNDED, response.status());
-        assertEquals(PaymentStatus.REFUNDED, storedStatus(id));
-    }
-
-    @Test
-    void secondRefundReturnsTheRefundedPayment() {
-        UUID id = service.processPayment(request("order-1", "user-1")).paymentId();
-        service.refundPayment(id, "comanda anulata");
-
-        PaymentResponse response = service.refundPayment(id, "comanda anulata");
-
-        assertEquals(PaymentStatus.REFUNDED, response.status());
-    }
-
-    @Test
-    void refundOfFailedPaymentIsRejected() {
-        UUID id = service.processPayment(request("order-1", "blocked-user")).paymentId();
-
-        assertThrows(InvalidPaymentStateException.class, () -> service.refundPayment(id, "comanda anulata"));
-        assertEquals(PaymentStatus.FAILED, storedStatus(id));
-    }
-
-    @Test
-    void refundOfUnknownPaymentIsNotFound() {
-        UUID unknown = UUID.fromString("00000000-0000-0000-0000-000000000001");
-
-        assertThrows(PaymentNotFoundException.class, () -> service.refundPayment(unknown, "comanda anulata"));
-    }
-
-    @Test
-    void getPaymentByIdReturnsStoredPayment() {
-        UUID id = service.processPayment(request("order-1", "user-1")).paymentId();
-
-        assertEquals("order-1", service.getPaymentById(id).orderId());
-    }
-
-    @Test
-    void getPaymentByIdOfUnknownPaymentIsNotFound() {
-        UUID unknown = UUID.fromString("00000000-0000-0000-0000-000000000001");
-
-        assertThrows(PaymentNotFoundException.class, () -> service.getPaymentById(unknown));
-    }
-
-    @Test
-    void getPaymentByOrderIdReturnsThatOrdersPayment() {
-        UUID id = service.processPayment(request("order-1", "user-1")).paymentId();
-        service.processPayment(request("order-2", "user-1"));
-
-        assertEquals(id, service.getPaymentByOrderId("order-1").paymentId());
-    }
-
-    @Test
-    void getPaymentByOrderIdOfUnknownOrderIsNotFound() {
-        assertThrows(PaymentNotFoundException.class, () -> service.getPaymentByOrderId("order-404"));
-    }
-
-    @Test
-    void getPaymentsByUserIdReturnsOnlyThatUsersPaymentsNewestFirst() {
-        service.processPayment(request("order-1", "user-1"));
-        service.processPayment(request("order-2", "user-2"));
-        service.processPayment(request("order-3", "user-1"));
-
-        List<String> orderIds = service.getPaymentsByUserId("user-1").stream()
-                .map(PaymentResponse::orderId)
-                .toList();
-
-        assertEquals(List.of("order-3", "order-1"), orderIds);
+        @Test
+        void unknownPaymentIsNotFound() {
+            assertThatThrownBy(() -> service.getPaymentForUser(UUID.randomUUID(), BUYER, ROLE_CUSTOMER))
+                    .isInstanceOf(PaymentNotFoundException.class);
+        }
     }
 }
