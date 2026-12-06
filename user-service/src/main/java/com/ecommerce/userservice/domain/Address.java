@@ -29,6 +29,9 @@ public class Address {
     @Column(nullable = false)
     private String city;
 
+    /** Cerut de order-service la checkout. Fara nullable = false: adresele salvate inainte nu il au. */
+    private String county;
+
     @Column(nullable = false)
     private String street;
 
@@ -78,6 +81,14 @@ public class Address {
 
     public void setCity(String city) {
         this.city = city;
+    }
+
+    public String getCounty() {
+        return county;
+    }
+
+    public void setCounty(String county) {
+        this.county = county;
     }
 
     public String getStreet() {

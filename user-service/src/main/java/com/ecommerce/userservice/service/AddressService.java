@@ -79,6 +79,7 @@ public class AddressService {
     private static void apply(Address address, AddressRequest request) {
         address.setRecipientName(request.recipientName().trim());
         address.setCity(request.city().trim());
+        address.setCounty(request.county().trim());
         address.setStreet(request.street().trim());
         address.setPostalCode(request.postalCode());
         address.setPhone(request.phone());

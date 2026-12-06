@@ -4,9 +4,12 @@ server:
 spring:
   application:
     name: user-service
+  config:
+    # Setarile locale stau in user-service/.env, ignorat de git. Vezi .env.example.
+    import: optional:file:.env[.properties],optional:file:user-service/.env[.properties]
   datasource:
-    # In docker-compose: jdbc:postgresql://users-db:5432/users_db. Implicit: PostgreSQL-ul local din docker-compose.
-    url: ${DB_URL:jdbc:postgresql://localhost:5433/users_db}
+    # In docker-compose: users-db:5432. Implicit: containerul users-db publicat pe host de docker-compose.dev.yml.
+    url: ${DB_URL:jdbc:postgresql://localhost:5439/users_db}
     username: ${DB_USER:postgres}
     password: ${DB_PASSWORD:postgres}
   jpa:
@@ -18,11 +21,13 @@ firebase:
   # Acelasi service account ca in api-gateway (secret, ignorat de git).
   credentials-path: ${FIREBASE_CREDENTIALS_PATH:../secrets/firebase-service-account.json}
   project-id: ${FIREBASE_PROJECT_ID:tw-ecommerce-bc71c}
+  # true = porneste fara cheie, ca in api-gateway; rolurile se salveaza doar in users_db. Doar pentru testare locala.
+  dev-mode: ${FIREBASE_DEV_MODE:false}
 
 eureka:
   client:
-    # Oprit pana exista discovery-server; pune EUREKA_ENABLED=true cand il aveti.
-    enabled: ${EUREKA_ENABLED:false}
+    # Oprit pana exista discovery-server; EUREKA_CLIENT_ENABLED=true cand il aveti.
+    enabled: ${EUREKA_CLIENT_ENABLED:false}
     service-url:
       defaultZone: ${EUREKA_URL:http://localhost:8761/eureka}
   instance:

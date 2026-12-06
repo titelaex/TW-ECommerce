@@ -11,6 +11,9 @@ import com.ecommerce.userservice.exception.NotFoundException;
 import com.ecommerce.userservice.repository.UserRepository;
 import com.google.firebase.auth.FirebaseAuth;
 import com.google.firebase.auth.FirebaseAuthException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -20,10 +23,13 @@ import java.util.Objects;
 @Service
 public class UserService {
 
+    private static final Logger log = LoggerFactory.getLogger(UserService.class);
+
     private final UserRepository userRepository;
+    /** null in modul dev (firebase.dev-mode=true), cand nu exista cheia Firebase. */
     private final FirebaseAuth firebaseAuth;
 
-    public UserService(UserRepository userRepository, FirebaseAuth firebaseAuth) {
+    public UserService(UserRepository userRepository, @Nullable FirebaseAuth firebaseAuth) {
         this.userRepository = userRepository;
         this.firebaseAuth = firebaseAuth;
     }
@@ -74,6 +80,10 @@ public class UserService {
             user.setSellerStatus(SellerStatus.NONE);
         }
 
+        if (firebaseAuth == null) {
+            log.warn("Mod dev: rolul {} pentru {} e salvat doar in users_db, nu si in Firebase", newRole, targetUserId);
+            return UserResponse.from(user);
+        }
         try {
             firebaseAuth.setCustomUserClaims(targetUserId, Map.of("role", newRole.name()));
         } catch (FirebaseAuthException e) {

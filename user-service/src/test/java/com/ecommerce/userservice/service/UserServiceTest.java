@@ -113,6 +113,16 @@ class UserServiceTest {
         verify(firebaseAuth).setCustomUserClaims("uid-1", Map.of("role", "SELLER"));
     }
 
+    /** In mod dev (fara cheia Firebase) rolul se salveaza doar in users_db. */
+    @Test
+    void changeRoleWorksWithoutFirebaseInDevMode() {
+        when(userRepository.findById("uid-1")).thenReturn(Optional.of(new User("uid-1", null, Role.CUSTOMER)));
+
+        UserResponse response = new UserService(userRepository, null).changeRole("uid-1", Role.SELLER, "ADMIN");
+
+        assertEquals(Role.SELLER, response.role());
+    }
+
     @Test
     void changeRoleRejectedForNonAdmin() {
         assertThrows(ForbiddenException.class, () -> userService.changeRole("uid-1", Role.ADMIN, "SELLER"));
