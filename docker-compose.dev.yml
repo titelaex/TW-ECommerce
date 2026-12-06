@@ -15,3 +15,7 @@ services:
   products-db:
     ports:
       - "127.0.0.1:5436:5432"
+
+  inventory-db:
+    ports:
+      - "127.0.0.1:5437:5432"
