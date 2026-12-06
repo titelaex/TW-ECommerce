@@ -4,8 +4,14 @@ server:
 spring:
   application:
     name: order-service
+  config:
+    # Secretele locale (DB_PASSWORD etc.) stau in order-service/.env, ignorat de git. Vezi .env.example.
+    # A doua cale acopera rularea cu working directory = radacina repo-ului (ex. IntelliJ).
+    import: optional:file:.env[.properties],optional:file:order-service/.env[.properties]
   datasource:
-    url: ${DB_URL:jdbc:postgresql://localhost:5432/orders_db}
+    # Baza proprie a serviciului (database-per-service). In Docker: orders-db:5432.
+    # Implicit: containerul orders-db publicat pe host de docker-compose.dev.yml.
+    url: ${DB_URL:jdbc:postgresql://localhost:5434/orders_db}
     username: ${DB_USER:postgres}
     password: ${DB_PASSWORD:postgres}
   jpa:
@@ -13,9 +19,27 @@ spring:
       # TODO: inlocuit cu Flyway/Liquibase cand schema se stabilizeaza
       ddl-auto: update
     open-in-view: false
+  cloud:
+    discovery:
+      client:
+        simple:
+          # Rutare statica (numele containerelor din reteaua Docker), folosita cat timp Eureka e oprit.
+          # Cand Eureka e pornit, adresele vin din registru (order 1 = Eureka are prioritate).
+          order: 1
+          instances:
+            cart-service:
+              - uri: ${CART_SERVICE_URI:http://cart-service:8084}
+            inventory-service:
+              - uri: ${INVENTORY_SERVICE_URI:http://inventory-service:8083}
+            payment-service:
+              - uri: ${PAYMENT_SERVICE_URI:http://payment-service:8086}
+            notification-service:
+              - uri: ${NOTIFICATION_SERVICE_URI:http://notification-service:8088}
 
 eureka:
   client:
+    # Oprit pana exista discovery-server; EUREKA_CLIENT_ENABLED=true cand il aveti.
+    enabled: ${EUREKA_CLIENT_ENABLED:false}
     service-url:
       defaultZone: ${EUREKA_URL:http://localhost:8761/eureka}
   instance:

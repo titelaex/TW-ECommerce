@@ -4,15 +4,31 @@ server:
 spring:
   application:
     name: notification-service
+  config:
+    # Secretele locale stau in notification-service/.env, ignorat de git. Vezi .env.example.
+    # A doua cale acopera rularea cu working directory = radacina repo-ului (ex. IntelliJ).
+    import: optional:file:.env[.properties],optional:file:notification-service/.env[.properties]
+  datasource:
+    # Baza proprie a serviciului (database-per-service). In Docker: notifications-db:5432.
+    # Implicit: containerul notifications-db publicat pe host de docker-compose.dev.yml.
+    url: ${DB_URL:jdbc:postgresql://localhost:5435/notifications_db}
+    username: ${DB_USER:postgres}
+    password: ${DB_PASSWORD:postgres}
+  jpa:
+    hibernate:
+      ddl-auto: update
+    open-in-view: false
 
 firebase:
   # Cale catre cheia de service account (Firebase Console > Project settings > Service accounts).
-  # Gol => se foloseste GOOGLE_APPLICATION_CREDENTIALS. Pentru emulator: setati FIRESTORE_EMULATOR_HOST.
+  # Daca lipseste, serviciul porneste oricum: notificarile se salveaza, dar push-ul FCM e dezactivat.
   credentials-path: ${FIREBASE_CREDENTIALS_PATH:}
   project-id: ${FIREBASE_PROJECT_ID:}
 
 eureka:
   client:
+    # Oprit pana exista discovery-server; EUREKA_CLIENT_ENABLED=true cand il aveti.
+    enabled: ${EUREKA_CLIENT_ENABLED:false}
     service-url:
       defaultZone: ${EUREKA_URL:http://localhost:8761/eureka}
   instance:

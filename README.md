@@ -84,7 +84,7 @@ Când utilizatorul finalizează comanda, `order-service` preia inițiativa și �
 | Notificări | Firebase Cloud Messaging |
 | Baze de date | PostgreSQL, Spring Data JPA |
 | Containerizare | Docker, Docker Compose |
-| Testare | Postman |
+| Testare | JUnit 5 + Mockito (coverage JaCoCo > 60%), Postman |
 
 ---
 
@@ -97,3 +97,52 @@ Când utilizatorul finalizează comanda, `order-service` preia inițiativa și �
 - **Comunicare User ID:** Cum transmitem informațiile despre utilizator (id, rol) de la Gateway către microservicii?
 
 - **Rutare:** Configurăm rutele manual sau le generăm automat pe baza serviciilor din Eureka?
+
+---
+
+## 5. Rulare locală
+
+Avem nevoie doar de [Docker Desktop](https://www.docker.com/products/docker-desktop/) pornit. Totul e descris în [docker-compose.yml](docker-compose.yml), din rădăcina repo-ului.
+
+### Tot backend-ul în Docker
+
+```bash
+docker compose up -d --build
+```
+
+Construiește imaginile serviciilor din `Dockerfile`-ul fiecăruia și le pornește în ordine: fiecare serviciu așteaptă până când baza lui răspunde la healthcheck.
+
+- **Database-per-service:** fiecare microserviciu are containerul PostgreSQL propriu (`orders-db`, `notifications-db`, …). Serviciile nu partajează baze și nu au FK între ele, ci se referă doar prin ID-uri logice.
+- **Securitate la perimetru:** microserviciile și bazele lor **nu** au porturi publicate pe host. Din exterior (Postman / frontend) se intră doar prin `api-gateway` pe `http://localhost:8080`. În rețeaua Docker serviciile se găsesc după numele containerului (ex. `http://order-service:8085`, `orders-db:5432`).
+- **Eureka:** până apare `discovery-server`, apelurile între servicii folosesc adrese statice (numele containerelor). După aceea se pune `EUREKA_CLIENT_ENABLED=true`.
+- Containerul `postgres` (port 5433) e baza comună veche, păstrată temporar pentru serviciile care nu au încă containerul lor propriu.
+
+### Doar bazele de date (serviciile rulate din IDE)
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d orders-db notifications-db
+```
+
+[docker-compose.dev.yml](docker-compose.dev.yml) publică bazele doar pe `127.0.0.1`: `orders-db` pe **5434**, `notifications-db` pe **5435**, cu userul și parola `postgres`. Valorile implicite din `application.yml` indică deja aceste porturi, deci serviciile merg fără configurare suplimentară. Cine vrea alt PostgreSQL copiază `.env.example` în `.env` în folderul serviciului și completează `DB_URL` / `DB_PASSWORD`.
+
+### Teste
+
+```bash
+cd order-service && mvn test        # sau mvn verify: oprește build-ul dacă coverage < 60%
+```
+
+Testele unitare (JUnit 5 + Mockito) mock-uiesc repository-urile și clienții REST, deci nu au nevoie de PostgreSQL sau de alte servicii. Raportul de coverage JaCoCo: `target/site/jacoco/index.html`.
+
+Colecția Postman pentru `order-service` și `notification-service`, cu toate cererile prin gateway: [postman/order-notification.postman_collection.json](postman/order-notification.postman_collection.json).
+
+| Comandă | Ce face |
+|---------|---------|
+| `docker compose up -d --build` | Pornește toate bazele și toate serviciile |
+| `docker compose ps` | Starea containerelor (inclusiv `healthy`) |
+| `docker compose logs -f order-service` | Afișează log-urile unui serviciu |
+| `docker compose down` | Oprește tot; datele rămân în volume |
+| `docker compose down -v` | Oprește tot și **șterge toate datele**; la următorul `up` bazele se recreează goale |
+
+Dacă rulați un serviciu din IDE în timp ce containerul lui merge, opriți containerul cu `docker compose stop order-service`.
+
+Scriptul [docker/postgres/init-databases.sql](docker/postgres/init-databases.sql) creează bazele din containerul comun `postgres` și rulează doar când volumul e gol. Containerele `<serviciu>-db` își creează singure baza (`POSTGRES_DB`).
