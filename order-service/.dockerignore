@@ -2,3 +2,5 @@ target/
 .env
 *.iml
 .idea/
+.vscode/
+**/firebase-service-account*.json

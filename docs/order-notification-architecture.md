@@ -17,15 +17,27 @@ flowchart LR
     OS -- "POST /internal/payments" --> PAY["payment-service"]
     OS -- "POST /internal/notifications" --> NS
 
-    OS --> DB[(orders_db<br/>PostgreSQL)]
-    NS --> FS[(Cloud Firestore)]
+    OS --> DB[(orders-db<br/>PostgreSQL)]
+    NS --> NDB[(notifications-db<br/>PostgreSQL)]
     NS --> FCM["Firebase Cloud Messaging"]
     FCM -. push .-> Client
 ```
 
 Față de diagrama din README apar două lucruri noi:
 - **`order-service → cart-service`**: produsele și prețurile comenzii se citesc din coș, nu din body-ul trimis de client (altfel prețul ar putea fi modificat din frontend).
-- **`notification-service → Cloud Firestore`**: notificările și token-urile de device se stochează în Firestore, nu în PostgreSQL.
+- **`notification-service → notifications-db`**: notificările și token-urile de device stau în containerul PostgreSQL propriu al serviciului (database-per-service). Firebase se folosește doar pentru trimiterea push-urilor (FCM).
+
+### Cerințele din fișa de evaluare și unde sunt acoperite
+
+| Cerință | Cum o respectă `order-service` / `notification-service` |
+|---|---|
+| Database-per-service | Câte un container PostgreSQL propriu: `orders-db` (`orders_db`) și `notifications-db` (`notifications_db`). |
+| Fără FK între baze | `userId`, `productId`, `sellerId`, `reservationId`, `paymentId` sunt ID-uri logice (coloane simple, fără FK în afara serviciului). |
+| Punct unic de intrare | Serviciile nu au `ports` în `docker-compose.yml`, doar `expose`; din exterior se ajunge numai prin `api-gateway` (8080). |
+| Rutare statică / Eureka | `order-service` apelează celelalte servicii prin `RestClient @LoadBalanced`. Cât timp Eureka e oprit, adresele vin din `spring.cloud.discovery.client.simple.instances` (numele containerelor, ex. `http://payment-service:8086`); cu `EUREKA_CLIENT_ENABLED=true` vin din registru. |
+| Docker Compose + healthcheck | Fiecare serviciu așteaptă `condition: service_healthy` pe baza lui; serviciile au și ele healthcheck pe `/actuator/health`. |
+| Dockerfile optimizat | Multi-stage, cache Maven (BuildKit), layere Spring Boot separate, JRE Alpine, user non-root. |
+| Teste JUnit + Mockito, coverage > 60% | `OrderServiceTest`, `NotificationServiceTest`, `DeviceServiceTest`, `FcmPushSenderTest`: repository-urile și clienții sunt mock-uiți. JaCoCo oprește build-ul la `mvn verify` sub 60%. |
 
 ### Decizii comune (propuse pentru „Lista de neclarități” din README)
 
@@ -175,20 +187,21 @@ notification-service/src/main/java/com/ecommerce/notificationservice/
 ├── NotificationServiceApplication.java
 ├── config/
 │   ├── FirebaseProperties.java       firebase.credentials-path, firebase.project-id
-│   └── FirebaseConfig.java           beans: FirebaseApp, Firestore, FirebaseMessaging
+│   └── FirebaseConfig.java           bean PushSender: FCM dacă există cheia, altfel dezactivat
 ├── web/
 │   ├── NotificationController.java   /internal/notifications + /api/notifications
 │   └── DeviceController.java         /api/notifications/devices
 ├── service/
 │   ├── NotificationService.java      salvare → push → curățare token-uri
 │   ├── DeviceService.java            înregistrare / dezînregistrare device
-│   └── PushSender.java               wrapper peste FCM sendEachForMulticast
-├── repository/                       acces Firestore (mapare manuală Map <-> record)
+│   ├── PushSender.java               interfață (mock-uită în teste)
+│   ├── FcmPushSender.java            FCM sendEachForMulticast
+│   └── DisabledPushSender.java       fără cheie Firebase: nu trimite push
+├── repository/                       Spring Data JPA
 │   ├── NotificationRepository.java
-│   ├── DeviceTokenRepository.java
-│   └── Futures.java                  ApiFuture → rezultat blocant
-├── domain/                           Notification, DeviceToken, NotificationType (șabloane text), DeliveryStatus
-├── dto/                              SendNotificationRequest, RegisterDeviceRequest
+│   └── DeviceTokenRepository.java
+├── domain/                           entități JPA Notification, DeviceToken + NotificationType (șabloane text), DeliveryStatus
+├── dto/                              SendNotificationRequest, RegisterDeviceRequest, NotificationResponse
 └── exception/
 ```
 
@@ -199,22 +212,24 @@ sequenceDiagram
     autonumber
     participant OS as order-service
     participant NS as notification-service
-    participant FS as Firestore
+    participant DB as notifications-db
     participant FCM as Firebase Cloud Messaging
     participant C as Client (browser / telefon)
 
     OS->>NS: POST /internal/notifications {userId, type, data}
     NS->>NS: titlu + text din șablonul NotificationType
-    NS->>FS: notifications.add(deliveryStatus = PENDING)
-    NS->>FS: device_tokens where userId == ...
+    NS->>DB: INSERT notifications (delivery_status = PENDING)
+    NS->>DB: SELECT device_tokens WHERE user_id = ...
     alt niciun device
-        NS->>FS: deliveryStatus = NO_DEVICE
+        NS->>DB: delivery_status = NO_DEVICE
+    else FCM neconfigurat (fără cheie)
+        NS->>DB: delivery_status = PUSH_DISABLED
     else are device-uri
         NS->>FCM: sendEachForMulticast(tokens)
         FCM-->>C: push
         FCM-->>NS: rezultat per token
-        NS->>FS: șterge token-urile UNREGISTERED / INVALID
-        NS->>FS: deliveryStatus = SENT / FAILED
+        NS->>DB: DELETE token-urile UNREGISTERED / INVALID
+        NS->>DB: delivery_status = SENT / FAILED
     end
     NS-->>OS: 202 {id}
 ```
@@ -223,26 +238,20 @@ Notificarea e salvată **înainte** de push, deci apare în istoricul din aplica
 
 Pentru `order-service` notificările sunt *best-effort*: dacă `notification-service` e căzut, comanda rămâne validă și doar se loghează un warning.
 
-### 3.3 Model de date (Cloud Firestore)
+### 3.3 Model de date (`notifications_db`, PostgreSQL)
 
-```
-notifications/{autoId}
-    userId:          string      (Firebase UID)
-    type:            string      ORDER_CONFIRMED | ORDER_REJECTED | PAYMENT_FAILED | ORDER_CANCELLED | ORDER_SHIPPED | ORDER_DELIVERED
-    title:           string
-    body:            string
-    data:            map<string,string>   ex. { orderId, total }
-    read:            bool
-    deliveryStatus:  string      PENDING | SENT | NO_DEVICE | FAILED
-    createdAt:       timestamp
+| `notifications` | | `device_tokens` | |
+|---|---|---|---|
+| `id` UUID PK | | `token` PK (token-ul FCM) | fără duplicate |
+| `user_id` (Firebase UID) | index cu `created_at` | `user_id` | index |
+| `type` | `ORDER_CONFIRMED` … `ORDER_DELIVERED` | `platform` | `WEB` / `ANDROID` / `IOS` |
+| `title`, `body` | text randat din șablon | `updated_at` | |
+| `data` `jsonb` | ex. `{orderId, total}` | | |
+| `is_read` | | | |
+| `delivery_status` | `PENDING` / `SENT` / `NO_DEVICE` / `PUSH_DISABLED` / `FAILED` | | |
+| `created_at` | | | |
 
-device_tokens/{fcmToken}       ← id-ul documentului = token-ul, deci fără duplicate
-    userId:          string
-    platform:        string      WEB | ANDROID | IOS
-    updatedAt:       timestamp
-```
-
-Interogarea „notificările mele, cele mai noi primele” are nevoie de un **index compus** (`userId ASC, createdAt DESC`). E definit în [firestore.indexes.json](../notification-service/firestore.indexes.json); se aplică cu `firebase deploy --only firestore:indexes`, sau se creează din link-ul pe care Firestore îl dă în eroare la prima rulare.
+Tabelele le creează Hibernate la pornire (`ddl-auto: update`).
 
 ### 3.4 API
 
@@ -250,19 +259,18 @@ Interogarea „notificările mele, cele mai noi primele” are nevoie de un **in
 |---|---|---|---|
 | POST | `/internal/notifications` | order-service | `{userId, type, data}` → 202 `{id}` |
 | GET | `/api/notifications?limit=20` | user | Istoricul notificărilor. |
+| GET | `/api/notifications/unread-count` | user | `{unread: n}`, pentru badge. |
 | PATCH | `/api/notifications/{id}/read` | user | Marchează ca citită. |
 | POST | `/api/notifications/devices` | user | `{token, platform}`, apelat de frontend după login, cu token-ul obținut din `getToken()` al Firebase Messaging. |
 | DELETE | `/api/notifications/devices/{token}` | user | La logout. |
 
-### 3.5 Configurare Firebase
+### 3.5 Configurare Firebase (doar pentru push)
+
+Cheia Firebase e **opțională**: fără ea serviciul pornește (inclusiv în `docker compose up`), salvează notificările în PostgreSQL și le marchează `PUSH_DISABLED`.
 
 1. Firebase Console → *Project settings* → *Service accounts* → *Generate new private key*.
-2. Salvați fișierul ca `firebase-service-account.json` **în afara git-ului** (e deja în `.gitignore`).
-3. Variabile de mediu:
-   - `FIREBASE_CREDENTIALS_PATH=/cale/catre/firebase-service-account.json`
-   - `FIREBASE_PROJECT_ID=<id-proiect>`
-4. Activați **Cloud Firestore** în proiect (mod *production*; serviciul scrie cu Admin SDK, care ignoră regulile de securitate).
-5. Local, fără cont real, se poate folosi emulatorul: `firebase emulators:start --only firestore` + `FIRESTORE_EMULATOR_HOST=localhost:8080`. FCM nu are emulator, deci push-ul se testează doar cu proiectul real.
+2. Salvați fișierul ca `secrets/firebase-service-account.json` în rădăcina repo-ului (**nu** se urcă în git; e în `.gitignore`). `docker-compose.yml` montează `./secrets` read-only în container.
+3. Rulare din IDE: `FIREBASE_CREDENTIALS_PATH=/cale/catre/firebase-service-account.json` și `FIREBASE_PROJECT_ID=<id-proiect>` în `notification-service/.env`.
 
 În frontend e nevoie de cheia **VAPID** (Cloud Messaging → *Web Push certificates*) și de un `firebase-messaging-sw.js` pentru push în browser. Asta e treaba echipei de frontend, dar fără token înregistrat prin `/devices` nu se trimite niciun push.
 
@@ -270,38 +278,36 @@ Interogarea „notificările mele, cele mai noi primele” are nevoie de un **in
 
 ## 4. Ce mai e de implementat
 
-Scheletul compilează și are fluxul principal scris. Mai rămân:
-
 **order-service**
-- [ ] Confirmat contractele din §2.6 cu colegii (căi, nume de câmpuri, coduri de status).
+- [ ] Confirmat contractele din §2.6 cu colegii (căi, nume de câmpuri, coduri de status, porturile cart `8084` / inventory `8083`).
 - [ ] Refund la anularea unei comenzi `CONFIRMED` (`PaymentClient.refund`) + repunere stoc.
-- [ ] Ce se întâmplă dacă `inventory-service` e căzut la rezervare (acum comanda rămâne `PENDING`); un job care expiră comenzile `PENDING`/`STOCK_RESERVED` mai vechi de N minute și eliberează rezervarea.
+- [ ] Un job care expiră comenzile `STOCK_RESERVED` mai vechi de N minute și eliberează rezervarea.
 - [ ] Timeout la plată ≠ plată eșuată: plata poate să fi trecut. Ar trebui verificat statusul la `payment-service` înainte de a elibera stocul.
 - [ ] Endpoint pentru vânzător: comenzile care conțin produsele lui (pentru încasări).
 - [ ] Flyway în loc de `ddl-auto: update`.
-- [ ] Teste: `OrderService` cu mock-uri pentru clienți (happy path, stoc insuficient, plată eșuată, idempotență).
-- [ ] Timeouts pe `RestClient` și, opțional, Resilience4j (circuit breaker / retry).
 
 **notification-service**
 - [ ] Retry programat (`@Scheduled`) pentru notificările `FAILED`.
-- [ ] `GET /api/notifications/unread-count` pentru badge.
 - [ ] (opțional) Notificări către vânzător la o comandă nouă cu produsele lui.
-- [ ] (opțional) Notificare și pe email, ca rezervă când userul nu are device.
-- [ ] Teste: `NotificationService` cu `PushSender` și repository-uri mock-uite.
 
 **Comun / infrastructură**
-- [ ] Rute în `api-gateway` pentru `/api/orders/**` și `/api/notifications/**`, fără `/internal/**`.
-- [ ] Intrări în `docker-compose.yml` (porturi: order `8085`, notification `8088`; cheia Firebase montată ca volum).
-- [ ] Colecții Postman pentru ambele servicii.
+- [ ] `api-gateway` în `docker-compose.yml`, cu rutele `/api/orders/**` → `http://order-service:8085` și `/api/notifications/**` → `http://notification-service:8088` (fără `/internal/**`).
+- [ ] `discovery-server` (Eureka) și apoi `EUREKA_CLIENT_ENABLED=true` + rute `lb://` în gateway.
 
 ---
 
-## 5. Rulare locală
+## 5. Rulare
 
 ```bash
-# order-service (necesită PostgreSQL cu baza orders_db și Eureka pornit)
-cd order-service && mvn spring-boot:run
+# Tot ecosistemul, din rădăcina repo-ului
+docker compose up -d --build
 
-# notification-service (necesită credențialele Firebase, vezi 3.5)
-cd notification-service && mvn spring-boot:run
+# Teste unitare + raport coverage (target/site/jacoco/index.html); mvn verify verifică și pragul de 60%
+cd order-service && mvn test
+cd notification-service && mvn test
+
+# Din IDE: doar bazele, publicate pe localhost:5434 (orders) și localhost:5435 (notifications)
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d orders-db notifications-db
 ```
+
+Colecția Postman (toate cererile prin gateway, port 8080): [postman/order-notification.postman_collection.json](../postman/order-notification.postman_collection.json).

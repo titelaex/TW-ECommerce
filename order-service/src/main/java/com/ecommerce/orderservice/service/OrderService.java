@@ -19,6 +19,7 @@ import com.ecommerce.orderservice.exception.EmptyCartException;
 import com.ecommerce.orderservice.exception.ForbiddenException;
 import com.ecommerce.orderservice.exception.OrderNotFoundException;
 import com.ecommerce.orderservice.exception.OutOfStockException;
+import com.ecommerce.orderservice.exception.ServiceUnavailableException;
 import com.ecommerce.orderservice.repository.OrderRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -79,7 +80,12 @@ public class OrderService {
         }
 
         // 1. Construim comanda din cos (preturile vin din cart-service, nu de la client)
-        CartResponse cart = cartClient.getCart(userId);
+        CartResponse cart;
+        try {
+            cart = cartClient.getCart(userId);
+        } catch (RestClientException e) {
+            throw new ServiceUnavailableException("cart-service", e);
+        }
         if (cart == null || cart.items() == null || cart.items().isEmpty()) {
             throw new EmptyCartException();
         }
@@ -102,6 +108,13 @@ public class OrderService {
             });
             notificationClient.notify(userId, "ORDER_REJECTED", Map.of("orderId", orderId.toString()));
             throw e;
+        } catch (RestClientException e) {
+            // inventory-service indisponibil: comanda nu ramane blocata in PENDING
+            update(orderId, o -> {
+                o.setFailureReason("inventory-service indisponibil");
+                o.changeStatus(OrderStatus.REJECTED);
+            });
+            throw new ServiceUnavailableException("inventory-service", e);
         }
 
         // 3. Plata + confirmare sau compensare

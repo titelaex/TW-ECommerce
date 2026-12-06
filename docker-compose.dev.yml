@@ -1,0 +1,13 @@
+# Doar pentru dezvoltare: publica bazele pe localhost, ca serviciile sa poata fi rulate din IDE.
+# In docker-compose.yml bazele si microserviciile NU sunt accesibile de pe host (securitate la perimetru).
+#
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d orders-db notifications-db
+
+services:
+  orders-db:
+    ports:
+      - "127.0.0.1:5434:5432"
+
+  notifications-db:
+    ports:
+      - "127.0.0.1:5435:5432"
