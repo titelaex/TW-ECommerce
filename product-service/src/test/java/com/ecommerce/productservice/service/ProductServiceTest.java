@@ -89,6 +89,21 @@ class ProductServiceTest {
         assertThrows(ProductNotFoundException.class, () -> productService.getById(missingId));
     }
 
+    /** Cosul trebuie sa afle ca un produs a fost sters, nu doar ca "nu exista". */
+    @Test
+    void otherServicesSeeInactiveProducts() {
+        UUID productId = UUID.randomUUID();
+        Category leaf = categoryWithId(UUID.randomUUID(), "Telefoane");
+        Product product = new Product("iPhone 16", "Nou", new BigDecimal("4500.00"), "seller-1", leaf, List.of());
+        product.deactivate();
+        when(productRepository.findById(productId)).thenReturn(Optional.of(product));
+        assertFalse(productService.getForServices(productId).active());
+
+        UUID missingId = UUID.randomUUID();
+        when(productRepository.findById(missingId)).thenReturn(Optional.empty());
+        assertThrows(ProductNotFoundException.class, () -> productService.getForServices(missingId));
+    }
+
     @Test
     void updateProductChangesFieldsAndCategoryForOwnerOrAdmin() {
         UUID productId = UUID.randomUUID();
