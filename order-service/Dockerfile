@@ -1,12 +1,22 @@
+# syntax=docker/dockerfile:1
+# ---- 1. Build: dependintele se descarca intr-un layer separat (cache cat timp pom.xml nu se schimba) ----
 FROM maven:3.9-eclipse-temurin-21 AS build
-WORKDIR /app
+WORKDIR /build
 COPY pom.xml .
-RUN mvn -q dependency:go-offline
+RUN --mount=type=cache,target=/root/.m2 mvn -q -B dependency:go-offline
 COPY src ./src
-RUN mvn -q package -DskipTests
+RUN --mount=type=cache,target=/root/.m2 mvn -q -B package -DskipTests \
+ && java -Djarmode=tools -jar target/*.jar extract --layers --destination extracted
 
-FROM eclipse-temurin:21-jre
+# ---- 2. Runtime: doar JRE (Alpine), user fara drepturi de root, layere Spring Boot separate ----
+FROM eclipse-temurin:21-jre-alpine
+RUN addgroup -S app && adduser -S app -G app
 WORKDIR /app
-COPY --from=build /app/target/*.jar app.jar
+# De la cel mai rar schimbat la cel mai des: o modificare de cod reface doar ultimul layer.
+COPY --from=build /build/extracted/dependencies/ ./
+COPY --from=build /build/extracted/spring-boot-loader/ ./
+COPY --from=build /build/extracted/snapshot-dependencies/ ./
+COPY --from=build /build/extracted/application/ ./
+USER app
 EXPOSE 8085
-ENTRYPOINT ["java", "-jar", "app.jar"]
+ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75", "-jar", "order-service.jar"]

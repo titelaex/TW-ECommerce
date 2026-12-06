@@ -1,0 +1,49 @@
+server:
+  port: 8086
+
+spring:
+  application:
+    name: payment-service
+  config:
+    # Secretele locale (DB_PASSWORD etc.) stau in payment-service/.env, ignorat de git. Vezi .env.example.
+    # A doua cale acopera rularea cu working directory = radacina repo-ului (ex. IntelliJ).
+    import: optional:file:.env[.properties],optional:file:payment-service/.env[.properties]
+  datasource:
+    # Baza proprie a serviciului (database-per-service). In Docker: payments-db:5432.
+    # Implicit: containerul payments-db publicat pe host de docker-compose.dev.yml.
+    url: ${DB_URL:jdbc:postgresql://localhost:5438/payments_db}
+    username: ${DB_USER:postgres}
+    password: ${DB_PASSWORD:postgres}
+  jpa:
+    hibernate:
+      # Tabela payments si indexul unic pe orderId (idempotenta) sunt create de Hibernate din entitatea Payment.
+      # TODO: inlocuit cu Flyway/Liquibase cand schema se stabilizeaza
+      ddl-auto: update
+    open-in-view: false
+
+eureka:
+  client:
+    # Oprit pana exista discovery-server; EUREKA_CLIENT_ENABLED=true cand il aveti.
+    enabled: ${EUREKA_CLIENT_ENABLED:false}
+    service-url:
+      defaultZone: ${EUREKA_URL:http://localhost:8761/eureka}
+  instance:
+    prefer-ip-address: true
+
+payment:
+  fraud:
+    max-amount-ron: 50000
+    # Cursuri aproximative, folosite doar la pragul antifrauda. Cheile sunt monedele acceptate.
+    ron-rates:
+      RON: 1
+      EUR: 5.05
+      USD: 4.40
+      GBP: 5.80
+    # Lista de Firebase UID-uri blocate, separate prin virgula.
+    blocked-users: ${PAYMENT_BLOCKED_USERS:}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info

@@ -1,0 +1,503 @@
+{
+  "info": {
+    "_postman_id": "6f1c2d4e-8a3b-4c5d-9e7f-1a2b3c4d5e6f",
+    "name": "TW E-Commerce - api-gateway & payment (prin gateway)",
+    "description": "Toate cererile trec prin api-gateway (port 8080). payment-service si payments-db nu au porturi publicate pe host.\nToken-uri: in modul dev al gateway-ului (FIREBASE_DEV_MODE=true) se accepta `dev-token:<userId>:<rol>`; altfel puneti un ID token Firebase real in variabilele buyerToken / otherToken / adminToken.\nO plata se creeaza doar din checkout (order-service -> POST /internal/payments). Pentru o plata de test fara cart/inventory, vezi docs/payment-gateway-architecture.md, sectiunea Rulare.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "api-gateway",
+      "item": [
+        {
+          "name": "Health public, fara token (GET)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{gateway}}/actuator/health",
+              "host": [
+                "{{gateway}}"
+              ],
+              "path": [
+                "actuator",
+                "health"
+              ]
+            },
+            "description": "Folosit si de healthcheck-ul din docker-compose."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('status UP', () => pm.expect(pm.response.json().status).to.eql('UP'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Cine sunt eu - identitatea din token (GET)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{buyerToken}}"
+              },
+              {
+                "key": "X-User-Id",
+                "value": "hacker",
+                "description": "Header falsificat de client: gateway-ul trebuie sa-l stearga."
+              },
+              {
+                "key": "X-User-Role",
+                "value": "ADMIN"
+              }
+            ],
+            "url": {
+              "raw": "{{gateway}}/api/auth/me",
+              "host": [
+                "{{gateway}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "me"
+              ]
+            },
+            "description": "Endpoint al gateway-ului: arata ce utilizator a extras din token. Header-ele X-User-* trimise de client sunt ignorate."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('Identitatea vine din token, nu din header-ele clientului', () => {",
+                  "  const me = pm.response.json();",
+                  "  pm.expect(me.uid).to.not.eql('hacker');",
+                  "  pm.expect(me.role).to.not.eql('ADMIN');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Fara token -> 401 (GET)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{gateway}}/api/payments/my-history",
+              "host": [
+                "{{gateway}}"
+              ],
+              "path": [
+                "api",
+                "payments",
+                "my-history"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('401 Unauthorized', () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Token invalid -> 401 (GET)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer token-inventat"
+              }
+            ],
+            "url": {
+              "raw": "{{gateway}}/api/payments/my-history",
+              "host": [
+                "{{gateway}}"
+              ],
+              "path": [
+                "api",
+                "payments",
+                "my-history"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('401 Unauthorized', () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Catalog public la citire, fara token (GET)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{gateway}}/api/categories",
+              "host": [
+                "{{gateway}}"
+              ],
+              "path": [
+                "api",
+                "categories"
+              ]
+            },
+            "description": "GET pe /api/products/** si /api/categories/** nu cere cont. POST/PUT/DELETE cer token."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK (rutat catre product-service)', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Rutele /internal NU sunt expuse (POST)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{adminToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{gateway}}/internal/payments",
+              "host": [
+                "{{gateway}}"
+              ],
+              "path": [
+                "internal",
+                "payments"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"orderId\": \"11111111-1111-1111-1111-111111111111\",\n  \"userId\": \"buyer-1\",\n  \"amount\": 100.00,\n  \"currency\": \"RON\"\n}"
+            },
+            "description": "Nici cu token de admin: plata se face doar din order-service, in reteaua Docker."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('403 Forbidden', () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Ocolire cu encoding /%69nternal -> 403 (GET)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{adminToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{gateway}}/%69nternal/payments",
+              "host": [
+                "{{gateway}}"
+              ],
+              "path": [
+                "%69nternal",
+                "payments"
+              ]
+            },
+            "description": "%69 = 'i'. Filtrul compara segmentele dupa decodare."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('403 Forbidden', () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Ocolire cu .. codat -> 403 (GET)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{adminToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{gateway}}/api/payments/%2e%2e/%2e%2e/internal/payments",
+              "host": [
+                "{{gateway}}"
+              ],
+              "path": [
+                "api",
+                "payments",
+                "%2e%2e",
+                "%2e%2e",
+                "internal",
+                "payments"
+              ]
+            },
+            "description": "Ruta /api/payments/** s-ar potrivi, dar microserviciul ar normaliza calea catre /internal/payments."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('403 Forbidden', () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "payment-service",
+      "item": [
+        {
+          "name": "Istoricul platilor mele (GET)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{buyerToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{gateway}}/api/payments/my-history",
+              "host": [
+                "{{gateway}}"
+              ],
+              "path": [
+                "api",
+                "payments",
+                "my-history"
+              ]
+            },
+            "description": "Platile userului din token, cele mai noi primele. Salveaza id-ul primei plati in variabila paymentId."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "const payments = pm.response.json();",
+                  "pm.test('Raspunsul e o lista', () => pm.expect(payments).to.be.an('array'));",
+                  "if (payments.length > 0) { pm.collectionVariables.set('paymentId', payments[0].paymentId); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Detalii plata - proprietar (GET)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{buyerToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{gateway}}/api/payments/{{paymentId}}",
+              "host": [
+                "{{gateway}}"
+              ],
+              "path": [
+                "api",
+                "payments",
+                "{{paymentId}}"
+              ]
+            },
+            "description": "Necesita paymentId (din cererea de istoric)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('Contine statusul platii', () => pm.expect(pm.response.json().status).to.be.oneOf(['SUCCEEDED', 'FAILED', 'REFUNDED']));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Detalii plata - alt client -> 403 (GET)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{otherToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{gateway}}/api/payments/{{paymentId}}",
+              "host": [
+                "{{gateway}}"
+              ],
+              "path": [
+                "api",
+                "payments",
+                "{{paymentId}}"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('403 Forbidden', () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Detalii plata - admin (GET)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{adminToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{gateway}}/api/payments/{{paymentId}}",
+              "host": [
+                "{{gateway}}"
+              ],
+              "path": [
+                "api",
+                "payments",
+                "{{paymentId}}"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Plata inexistenta -> 404 (GET)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{buyerToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{gateway}}/api/payments/00000000-0000-0000-0000-000000000000",
+              "host": [
+                "{{gateway}}"
+              ],
+              "path": [
+                "api",
+                "payments",
+                "00000000-0000-0000-0000-000000000000"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('404 Not Found (ProblemDetail)', () => pm.response.to.have.status(404));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "gateway",
+      "value": "http://localhost:8080"
+    },
+    {
+      "key": "buyerToken",
+      "value": "dev-token:buyer-1:CUSTOMER"
+    },
+    {
+      "key": "otherToken",
+      "value": "dev-token:buyer-2:CUSTOMER"
+    },
+    {
+      "key": "adminToken",
+      "value": "dev-token:admin-1:ADMIN"
+    },
+    {
+      "key": "paymentId",
+      "value": ""
+    }
+  ]
+}

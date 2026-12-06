@@ -1,7 +1,42 @@
-# Mediul local de dezvoltare: un singur PostgreSQL cu cate o baza logica per serviciu + microserviciile.
-# Pornire: docker compose up -d --build   |   Oprire: docker compose down   (datele raman in volumul pgdata)
-# Doar baza de date (cand rulati serviciile din IDE): docker compose up -d postgres
+
 services:
+  # Punctul unic de intrare (securitate la perimetru): singurul container cu port publicat pe host.
+  # Fara cheia Firebase in ./secrets: FIREBASE_DEV_MODE=true in .env si token-uri dev-token:<userId>:<rol>.
+  api-gateway:
+    build: ./api-gateway
+    container_name: api-gateway
+    environment:
+      EUREKA_CLIENT_ENABLED: "false"
+      FIREBASE_CREDENTIALS_PATH: /secrets/firebase-service-account.json
+      FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-tw-ecommerce-bc71c}
+      FIREBASE_DEV_MODE: ${FIREBASE_DEV_MODE:-false}
+      PRODUCT_SERVICE_URI: http://product-service:8082
+      INVENTORY_SERVICE_URI: http://inventory-service:8083
+      ORDER_SERVICE_URI: http://order-service:8085
+      PAYMENT_SERVICE_URI: http://payment-service:8086
+      NOTIFICATION_SERVICE_URI: http://notification-service:8088
+    volumes:
+      - ./secrets:/secrets:ro
+    ports:
+      - "${GATEWAY_PORT:-8080}:8080"
+    depends_on:
+      product-service:
+        condition: service_healthy
+      inventory-service:
+        condition: service_healthy
+      order-service:
+        condition: service_healthy
+      payment-service:
+        condition: service_healthy
+      notification-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/actuator/health | grep -q UP"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 30s
+
   postgres:
     image: postgres:17
     container_name: ecommerce-postgres
@@ -9,14 +44,28 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
     ports:
-      # 5433 pe host, ca sa nu intre in conflict cu un PostgreSQL instalat local pe 5432
       - "${POSTGRES_PORT:-5433}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
-      # Ruleaza doar la prima pornire (volum gol); vezi README pentru reset
       - ./docker/postgres/init-databases.sql:/docker-entrypoint-initdb.d/init-databases.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  
+  orders-db:
+    image: postgres:17-alpine
+    container_name: orders-db
+    environment:
+      POSTGRES_DB: orders_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${ORDERS_DB_PASSWORD:-postgres}
+    volumes:
+      - orders-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d orders_db"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -25,17 +74,171 @@ services:
     build: ./order-service
     container_name: order-service
     environment:
-      # In retea Docker baza se acceseaza prin numele serviciului, nu prin localhost
-      DB_URL: jdbc:postgresql://postgres:5432/orders_db
+      DB_URL: jdbc:postgresql://orders-db:5432/orders_db
       DB_USER: postgres
-      DB_PASSWORD: postgres
-      # TODO: de activat cand exista discovery-server (si EUREKA_URL: http://discovery-server:8761/eureka)
+      DB_PASSWORD: ${ORDERS_DB_PASSWORD:-postgres}
       EUREKA_CLIENT_ENABLED: "false"
-    ports:
-      - "8085:8085"
+      CART_SERVICE_URI: http://cart-service:8084
+      INVENTORY_SERVICE_URI: http://inventory-service:8083
+      PAYMENT_SERVICE_URI: http://payment-service:8086
+      NOTIFICATION_SERVICE_URI: http://notification-service:8088
+    expose:
+      - "8085"
     depends_on:
-      postgres:
+      orders-db:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8085/actuator/health | grep -q UP"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 30s
+
+  payments-db:
+    image: postgres:17-alpine
+    container_name: payments-db
+    environment:
+      POSTGRES_DB: payments_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${PAYMENTS_DB_PASSWORD:-postgres}
+    volumes:
+      - payments-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d payments_db"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  payment-service:
+    build: ./payment-service
+    container_name: payment-service
+    environment:
+      DB_URL: jdbc:postgresql://payments-db:5432/payments_db
+      DB_USER: postgres
+      DB_PASSWORD: ${PAYMENTS_DB_PASSWORD:-postgres}
+      EUREKA_CLIENT_ENABLED: "false"
+      PAYMENT_BLOCKED_USERS: ${PAYMENT_BLOCKED_USERS:-}
+    expose:
+      - "8086"
+    depends_on:
+      payments-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8086/actuator/health | grep -q UP"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 30s
+
+
+  notifications-db:
+    image: postgres:17-alpine
+    container_name: notifications-db
+    environment:
+      POSTGRES_DB: notifications_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${NOTIFICATIONS_DB_PASSWORD:-postgres}
+    volumes:
+      - notifications-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d notifications_db"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  notification-service:
+    build: ./notification-service
+    container_name: notification-service
+    environment:
+      DB_URL: jdbc:postgresql://notifications-db:5432/notifications_db
+      DB_USER: postgres
+      DB_PASSWORD: ${NOTIFICATIONS_DB_PASSWORD:-postgres}
+      EUREKA_CLIENT_ENABLED: "false"
+      FIREBASE_CREDENTIALS_PATH: /secrets/firebase-service-account.json
+      FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-}
+    volumes:
+      - ./secrets:/secrets:ro
+    expose:
+      - "8088"
+    depends_on:
+      notifications-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8088/actuator/health | grep -q UP"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 30s
+
+  products-db:
+    image: postgres:17-alpine
+    container_name: products-db
+    environment:
+      POSTGRES_DB: products_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${PRODUCTS_DB_PASSWORD:-postgres}
+    volumes:
+      - products-data:/var/lib/postgresql/data
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U postgres -d products_db" ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  product-service:
+    build: ./product-service
+    container_name: product-service
+    environment:
+      DB_URL: jdbc:postgresql://products-db:5432/products_db
+      DB_USERNAME: postgres
+      DB_PASSWORD: ${PRODUCTS_DB_PASSWORD:-postgres}
+      EUREKA_ENABLED: "false"
+    expose:
+      - "8082"
+    depends_on:
+      products-db:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD-SHELL", "wget -qO- http://localhost:8082/actuator/health | grep -q UP" ]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 30s
+
+  inventory-db:
+    image: postgres:17-alpine
+    container_name: inventory-db
+    environment:
+      POSTGRES_DB: inventory_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${INVENTORY_DB_PASSWORD:-postgres}
+    volumes:
+      - inventory-data:/var/lib/postgresql/data
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U postgres -d inventory_db" ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  inventory-service:
+    build: ./inventory-service
+    container_name: inventory-service
+    environment:
+      DB_URL: jdbc:postgresql://inventory-db:5432/inventory_db
+      DB_USER: postgres
+      DB_PASSWORD: ${INVENTORY_DB_PASSWORD:-postgres}
+      EUREKA_CLIENT_ENABLED: "false"
+    expose:
+      - "8083"
+    depends_on:
+      inventory-db:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD-SHELL", "wget -qO- http://localhost:8083/actuator/health | grep -q UP" ]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 30s
 
   # Baza proprie pentru user-service (fara ports: nu se expune pe host)
   users-db:
@@ -101,3 +304,8 @@ volumes:
   pgdata:
   users-data:
   carts-data:
+  orders-data:
+  payments-data:
+  notifications-data:
+  products-data:
+  inventory-data:
