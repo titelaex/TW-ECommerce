@@ -240,8 +240,70 @@ services:
       retries: 12
       start_period: 30s
 
+  # Baza proprie pentru user-service (fara ports: nu se expune pe host)
+  users-db:
+    image: postgres:17
+    container_name: users-db
+    environment:
+      POSTGRES_DB: users_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      - users-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d users_db"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  user-service:
+    build: ./user-service
+    container_name: user-service
+    environment:
+      DB_URL: jdbc:postgresql://users-db:5432/users_db
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+      # Cheia Firebase e necesara doar ca adminul sa poata seta rolul (custom claim)
+      FIREBASE_CREDENTIALS_PATH: /secrets/firebase-service-account.json
+    volumes:
+      - ./secrets:/secrets:ro
+    depends_on:
+      users-db:
+        condition: service_healthy
+
+  # Baza proprie pentru cart-service (fara ports: nu se expune pe host)
+  carts-db:
+    image: postgres:17
+    container_name: carts-db
+    environment:
+      POSTGRES_DB: carts_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      - carts-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d carts_db"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  cart-service:
+    build: ./cart-service
+    container_name: cart-service
+    environment:
+      DB_URL: jdbc:postgresql://carts-db:5432/carts_db
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+      # De aici se iau pretul si numele produselor
+      PRODUCT_SERVICE_URL: http://product-service:8082
+    depends_on:
+      carts-db:
+        condition: service_healthy
+
 volumes:
   pgdata:
+  users-data:
+  carts-data:
   orders-data:
   payments-data:
   notifications-data:
