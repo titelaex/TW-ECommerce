@@ -115,6 +115,7 @@ Construiește imaginile serviciilor din `Dockerfile`-ul fiecăruia și le porne�
 - **Database-per-service:** fiecare microserviciu are containerul PostgreSQL propriu (`orders-db`, `notifications-db`, …). Serviciile nu partajează baze și nu au FK între ele, ci se referă doar prin ID-uri logice.
 - **Securitate la perimetru:** microserviciile și bazele lor **nu** au porturi publicate pe host. Din exterior (Postman / frontend) se intră doar prin `api-gateway` pe `http://localhost:8080`. În rețeaua Docker serviciile se găsesc după numele containerului (ex. `http://order-service:8085`, `orders-db:5432`).
 - **Eureka:** până apare `discovery-server`, apelurile între servicii folosesc adrese statice (numele containerelor). După aceea se pune `EUREKA_CLIENT_ENABLED=true`.
+- **api-gateway:** verifică token-ul Firebase, șterge orice `X-User-*` venit de la client și pune `X-User-Id` / `X-User-Role` din token. Refuză cu 403 orice cale `/internal/**`. Cheia de service account se pune în `secrets/firebase-service-account.json` (nu se urcă pe git). Fără cheie, doar pentru teste locale: `FIREBASE_DEV_MODE=true` în `.env` din rădăcină (copiat din [.env.example](.env.example)) și header-ul `Authorization: Bearer dev-token:<userId>:<rol>`. Dacă portul 8080 e ocupat: `GATEWAY_PORT=8081` în același `.env`.
 - Containerul `postgres` (port 5433) e baza comună veche, păstrată temporar pentru serviciile care nu au încă containerul lor propriu.
 
 ### Doar bazele de date (serviciile rulate din IDE)
@@ -125,6 +126,8 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d orders-db n
 
 [docker-compose.dev.yml](docker-compose.dev.yml) publică bazele doar pe `127.0.0.1`: `orders-db` pe **5434**, `notifications-db` pe **5435**, cu userul și parola `postgres`. Valorile implicite din `application.yml` indică deja aceste porturi, deci serviciile merg fără configurare suplimentară. Cine vrea alt PostgreSQL copiază `.env.example` în `.env` în folderul serviciului și completează `DB_URL` / `DB_PASSWORD`.
 
+`payments-db` (pentru `payment-service`) e publicată pe **5438**: `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d payments-db`.
+
 ### Teste
 
 ```bash
@@ -134,6 +137,8 @@ cd order-service && mvn test        # sau mvn verify: oprește build-ul dacă co
 Testele unitare (JUnit 5 + Mockito) mock-uiesc repository-urile și clienții REST, deci nu au nevoie de PostgreSQL sau de alte servicii. Raportul de coverage JaCoCo: `target/site/jacoco/index.html`.
 
 Colecția Postman pentru `order-service` și `notification-service`, cu toate cererile prin gateway: [postman/order-notification.postman_collection.json](postman/order-notification.postman_collection.json).
+
+Colecția Postman pentru `api-gateway` și `payment-service`: [postman/payment-gateway.postman_collection.json](postman/payment-gateway.postman_collection.json). Arhitectura lor: [docs/payment-gateway-architecture.md](docs/payment-gateway-architecture.md).
 
 | Comandă | Ce face |
 |---------|---------|

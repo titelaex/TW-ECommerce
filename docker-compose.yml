@@ -1,5 +1,42 @@
 
 services:
+  # Punctul unic de intrare (securitate la perimetru): singurul container cu port publicat pe host.
+  # Fara cheia Firebase in ./secrets: FIREBASE_DEV_MODE=true in .env si token-uri dev-token:<userId>:<rol>.
+  api-gateway:
+    build: ./api-gateway
+    container_name: api-gateway
+    environment:
+      EUREKA_CLIENT_ENABLED: "false"
+      FIREBASE_CREDENTIALS_PATH: /secrets/firebase-service-account.json
+      FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-tw-ecommerce-bc71c}
+      FIREBASE_DEV_MODE: ${FIREBASE_DEV_MODE:-false}
+      PRODUCT_SERVICE_URI: http://product-service:8082
+      INVENTORY_SERVICE_URI: http://inventory-service:8083
+      ORDER_SERVICE_URI: http://order-service:8085
+      PAYMENT_SERVICE_URI: http://payment-service:8086
+      NOTIFICATION_SERVICE_URI: http://notification-service:8088
+    volumes:
+      - ./secrets:/secrets:ro
+    ports:
+      - "${GATEWAY_PORT:-8080}:8080"
+    depends_on:
+      product-service:
+        condition: service_healthy
+      inventory-service:
+        condition: service_healthy
+      order-service:
+        condition: service_healthy
+      payment-service:
+        condition: service_healthy
+      notification-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/actuator/health | grep -q UP"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 30s
+
   postgres:
     image: postgres:17
     container_name: ecommerce-postgres
@@ -52,6 +89,42 @@ services:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8085/actuator/health | grep -q UP"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 30s
+
+  payments-db:
+    image: postgres:17-alpine
+    container_name: payments-db
+    environment:
+      POSTGRES_DB: payments_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${PAYMENTS_DB_PASSWORD:-postgres}
+    volumes:
+      - payments-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d payments_db"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  payment-service:
+    build: ./payment-service
+    container_name: payment-service
+    environment:
+      DB_URL: jdbc:postgresql://payments-db:5432/payments_db
+      DB_USER: postgres
+      DB_PASSWORD: ${PAYMENTS_DB_PASSWORD:-postgres}
+      EUREKA_CLIENT_ENABLED: "false"
+      PAYMENT_BLOCKED_USERS: ${PAYMENT_BLOCKED_USERS:-}
+    expose:
+      - "8086"
+    depends_on:
+      payments-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8086/actuator/health | grep -q UP"]
       interval: 10s
       timeout: 3s
       retries: 12
@@ -170,6 +243,7 @@ services:
 volumes:
   pgdata:
   orders-data:
+  payments-data:
   notifications-data:
   products-data:
   inventory-data:
