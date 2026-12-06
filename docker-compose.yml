@@ -97,7 +97,43 @@ services:
       retries: 12
       start_period: 30s
 
+  products-db:
+    image: postgres:17-alpine
+    container_name: products-db
+    environment:
+      POSTGRES_DB: products_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${PRODUCTS_DB_PASSWORD:-postgres}
+    volumes:
+      - products-data:/var/lib/postgresql/data
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U postgres -d products_db" ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  product-service:
+    build: ./product-service
+    container_name: product-service
+    environment:
+      DB_URL: jdbc:postgresql://products-db:5432/products_db
+      DB_USERNAME: postgres
+      DB_PASSWORD: ${PRODUCTS_DB_PASSWORD:-postgres}
+      EUREKA_ENABLED: "false"
+    expose:
+      - "8082"
+    depends_on:
+      products-db:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD-SHELL", "wget -qO- http://localhost:8082/actuator/health | grep -q UP" ]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 30s
+
 volumes:
   pgdata:
   orders-data:
   notifications-data:
+  products-data:

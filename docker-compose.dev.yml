@@ -11,3 +11,7 @@ services:
   notifications-db:
     ports:
       - "127.0.0.1:5435:5432"
+
+  products-db:
+    ports:
+      - "127.0.0.1:5436:5432"
