@@ -6,8 +6,7 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * Contractele cu celelalte servicii. Sunt o propunere -- trebuie confirmate
- * cu colegii care implementeaza cart-, inventory-, payment-service.
+ * Contractele cu celelalte servicii (doar campurile citite de order-service).
  */
 public final class ClientDtos {
 
@@ -18,7 +17,12 @@ public final class ClientDtos {
     public record CartResponse(String userId, List<CartItem> items) {
     }
 
-    public record CartItem(String productId, String sellerId, String productName, BigDecimal unitPrice, int quantity) {
+    /** available = false: produsul a fost sters sau dezactivat dupa ce a fost pus in cos. */
+    public record CartItem(String productId, String sellerId, String productName, BigDecimal unitPrice, int quantity,
+                           Boolean available) {
+        public boolean unavailable() {
+            return Boolean.FALSE.equals(available);
+        }
     }
 
     // ---- inventory-service ----
@@ -40,6 +44,9 @@ public final class ClientDtos {
         public boolean succeeded() {
             return "SUCCEEDED".equals(status);
         }
+    }
+
+    public record RefundRequest(String reason) {
     }
 
     // ---- notification-service ----

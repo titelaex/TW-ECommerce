@@ -1,5 +1,7 @@
 package com.ecommerce.orderservice.exception;
 
+import org.springframework.dao.OptimisticLockingFailureException;
+import org.springframework.data.mapping.PropertyReferenceException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -14,9 +16,22 @@ public class GlobalExceptionHandler {
         return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, e.getMessage());
     }
 
-    @ExceptionHandler({InvalidOrderStateException.class, OutOfStockException.class})
+    @ExceptionHandler({InvalidOrderStateException.class, OutOfStockException.class, ProductUnavailableException.class})
     ProblemDetail handleConflict(RuntimeException e) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
+    }
+
+    /** Aceeasi comanda modificata de doua cereri simultane (@Version pe Order). */
+    @ExceptionHandler(OptimisticLockingFailureException.class)
+    ProblemDetail handleConcurrentChange(OptimisticLockingFailureException e) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, "Comanda a fost modificata intre timp, reincarc-o");
+    }
+
+    /** ?sort= cu un camp care nu exista. */
+    @ExceptionHandler(PropertyReferenceException.class)
+    ProblemDetail handleUnknownSortField(PropertyReferenceException e) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST,
+                "Nu se poate sorta dupa campul '" + e.getPropertyName() + "'");
     }
 
     @ExceptionHandler(ForbiddenException.class)

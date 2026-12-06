@@ -4,6 +4,7 @@ import com.ecommerce.orderservice.client.CartClient;
 import com.ecommerce.orderservice.client.InventoryClient;
 import com.ecommerce.orderservice.client.NotificationClient;
 import com.ecommerce.orderservice.client.PaymentClient;
+import com.ecommerce.orderservice.client.dto.ClientDtos.CartItem;
 import com.ecommerce.orderservice.client.dto.ClientDtos.CartResponse;
 import com.ecommerce.orderservice.client.dto.ClientDtos.PaymentRequest;
 import com.ecommerce.orderservice.client.dto.ClientDtos.PaymentResponse;
@@ -17,13 +18,16 @@ import com.ecommerce.orderservice.dto.CheckoutRequest;
 import com.ecommerce.orderservice.dto.OrderResponse;
 import com.ecommerce.orderservice.exception.EmptyCartException;
 import com.ecommerce.orderservice.exception.ForbiddenException;
+import com.ecommerce.orderservice.exception.InvalidOrderStateException;
 import com.ecommerce.orderservice.exception.OrderNotFoundException;
 import com.ecommerce.orderservice.exception.OutOfStockException;
+import com.ecommerce.orderservice.exception.ProductUnavailableException;
 import com.ecommerce.orderservice.exception.ServiceUnavailableException;
 import com.ecommerce.orderservice.repository.OrderRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
@@ -31,6 +35,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.client.RestClientException;
 
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Consumer;
 
@@ -46,6 +51,7 @@ import static com.ecommerce.orderservice.web.UserHeaders.ROLE_SELLER;
 public class OrderService {
 
     private static final Logger log = LoggerFactory.getLogger(OrderService.class);
+    private static final String REFUND_REASON = "Comanda anulata";
 
     private final OrderRepository orderRepository;
     private final CartClient cartClient;
@@ -73,9 +79,9 @@ public class OrderService {
 
     public OrderResponse checkout(String userId, CheckoutRequest request, String idempotencyKey) {
         if (idempotencyKey != null) {
-            var existing = orderRepository.findByIdempotencyKey(idempotencyKey);
+            var existing = findByIdempotencyKey(userId, idempotencyKey);
             if (existing.isPresent()) {
-                return OrderResponse.from(load(existing.get().getId()));
+                return existing.get();
             }
         }
 
@@ -89,7 +95,21 @@ public class OrderService {
         if (cart == null || cart.items() == null || cart.items().isEmpty()) {
             throw new EmptyCartException();
         }
-        UUID orderId = createPendingOrder(userId, request, idempotencyKey, cart);
+        var unavailable = cart.items().stream().filter(CartItem::unavailable).map(CartItem::productName).toList();
+        if (!unavailable.isEmpty()) {
+            throw new ProductUnavailableException(unavailable);
+        }
+
+        UUID orderId;
+        try {
+            orderId = createPendingOrder(userId, request, idempotencyKey, cart);
+        } catch (DataIntegrityViolationException e) {
+            // dublu-click: cererea paralela cu aceeasi cheie a salvat prima comanda, o intoarcem pe aceea
+            if (idempotencyKey == null) {
+                throw e;
+            }
+            return findByIdempotencyKey(userId, idempotencyKey).orElseThrow(() -> e);
+        }
 
         // 2. Rezervam stocul
         try {
@@ -121,17 +141,25 @@ public class OrderService {
         Order order = load(orderId);
         PaymentResponse payment = pay(order);
         if (payment.succeeded()) {
-            inventoryClient.confirm(order.getReservationId());
-            update(orderId, o -> {
-                o.setPaymentId(payment.paymentId());
-                o.changeStatus(OrderStatus.CONFIRMED);
-            });
-            clearCartQuietly(userId);
+            // Banii sunt luati: comanda e confirmata chiar daca inventory-service pica acum. Produsele raman rezervate,
+            // deci nu pot fi vandute altcuiva.
+            quietly("confirmarea stocului", orderId, () -> inventoryClient.confirm(order.getReservationId()));
+            try {
+                update(orderId, o -> {
+                    o.setPaymentId(payment.paymentId());
+                    o.changeStatus(OrderStatus.CONFIRMED);
+                });
+            } catch (InvalidOrderStateException e) {
+                // anulata in timpul platii: cancel() nu stia inca de plata, deci dam banii inapoi aici
+                quietly("refund-ul", orderId, () -> paymentClient.refund(payment.paymentId(), REFUND_REASON));
+                return OrderResponse.from(load(orderId));
+            }
+            quietly("golirea cosului", orderId, () -> cartClient.clearCart(userId));
             notificationClient.notify(userId, "ORDER_CONFIRMED", Map.of(
                     "orderId", orderId.toString(),
                     "total", order.getTotalAmount().toPlainString() + " " + order.getCurrency()));
         } else {
-            inventoryClient.release(order.getReservationId());
+            quietly("eliberarea stocului", orderId, () -> inventoryClient.release(order.getReservationId()));
             update(orderId, o -> {
                 o.setPaymentId(payment.paymentId());
                 o.setFailureReason(payment.failureReason());
@@ -158,24 +186,35 @@ public class OrderService {
         if (!order.getUserId().equals(userId) && !ROLE_ADMIN.equals(role)) {
             throw new ForbiddenException("Doar cumparatorul sau un admin poate anula comanda");
         }
-        if (order.getStatus() == OrderStatus.CONFIRMED) {
-            // TODO: paymentClient.refund(order.getPaymentId()) + repunere stoc in inventory-service
-            log.warn("Anulare comanda {} CONFIRMED fara refund -- de implementat", orderId);
-        } else if (order.getReservationId() != null && order.getStatus() == OrderStatus.STOCK_RESERVED) {
-            inventoryClient.release(order.getReservationId());
+        // Intai banii: daca refund-ul esueaza, comanda ramane neschimbata si anularea poate fi reincercata.
+        boolean stockHeld = order.getStatus() == OrderStatus.CONFIRMED || order.getStatus() == OrderStatus.STOCK_RESERVED;
+        if (stockHeld) {
+            refundIfPaid(order);
         }
         update(orderId, o -> o.changeStatus(OrderStatus.CANCELLED));
+        if (stockHeld && order.getReservationId() != null) {
+            quietly("repunerea in stoc", orderId, () -> inventoryClient.returnToStock(order.getReservationId()));
+        }
         notificationClient.notify(order.getUserId(), "ORDER_CANCELLED", Map.of("orderId", orderId.toString()));
         return OrderResponse.from(load(orderId));
     }
 
-    /** Folosit de vanzator/admin pentru SHIPPED / DELIVERED. */
+    /**
+     * Folosit de vanzator/admin pentru SHIPPED / DELIVERED. CANCELLED trece prin cancel() (refund + stoc), iar celelalte
+     * statusuri le seteaza doar checkout-ul.
+     */
     public OrderResponse updateStatus(UUID orderId, OrderStatus next, String userId, String role) {
         Order order = load(orderId);
         boolean allowed = ROLE_ADMIN.equals(role)
                 || (ROLE_SELLER.equals(role) && order.hasItemsFromSeller(userId));
         if (!allowed) {
             throw new ForbiddenException("Nu ai dreptul sa modifici statusul acestei comenzi");
+        }
+        if (next == OrderStatus.CANCELLED) {
+            return cancel(orderId, userId, role);
+        }
+        if (next != OrderStatus.SHIPPED && next != OrderStatus.DELIVERED) {
+            throw new InvalidOrderStateException(orderId, order.getStatus(), next);
         }
         update(orderId, o -> o.changeStatus(next));
         switch (next) {
@@ -202,18 +241,57 @@ public class OrderService {
             return paymentClient.pay(new PaymentRequest(
                     order.getId(), order.getUserId(), order.getTotalAmount(), order.getCurrency()));
         } catch (RestClientException e) {
-            // payment-service indisponibil: tratam ca plata esuata ca sa eliberam stocul
-            // TODO: diferentiat timeout (plata poate sa fi trecut!) de eroare clara
+            // Raspunsul s-a pierdut, dar plata poate sa fi trecut: intrebam payment-service inainte sa o declaram esuata.
+            PaymentResponse actual = findPaymentQuietly(order.getId());
+            if (actual != null) {
+                return actual;
+            }
             log.error("Plata pentru comanda {} a esuat: {}", order.getId(), e.getMessage());
             return new PaymentResponse(null, "FAILED", "payment-service indisponibil");
         }
     }
 
-    private void clearCartQuietly(String userId) {
+    /** Pasi care nu au voie sa strice o comanda a carei soarta e deja decisa (platita, refuzata sau rambursata). */
+    private void quietly(String step, UUID orderId, Runnable call) {
         try {
-            cartClient.clearCart(userId);
+            call.run();
         } catch (RestClientException e) {
-            log.warn("Cosul userului {} nu a putut fi golit: {}", userId, e.getMessage());
+            log.error("Comanda {}: {} a esuat si trebuie verificat manual: {}", orderId, step, e.getMessage());
+        }
+    }
+
+    /** Comanda creata deja cu aceasta cheie. Cheia altui utilizator nu are voie sa-i arate comanda. */
+    private Optional<OrderResponse> findByIdempotencyKey(String userId, String idempotencyKey) {
+        return orderRepository.findByIdempotencyKey(idempotencyKey).map(order -> {
+            if (!order.getUserId().equals(userId)) {
+                throw new ForbiddenException("Idempotency-Key folosit deja de alt utilizator");
+            }
+            return OrderResponse.from(load(order.getId()));
+        });
+    }
+
+    private void refundIfPaid(Order order) {
+        try {
+            String paymentId = order.getPaymentId();
+            if (paymentId == null) {
+                // checkout intrerupt: comanda nu are plata notata, dar payment-service poate sa o fi incasat
+                PaymentResponse payment = paymentClient.findByOrder(order.getId());
+                if (payment == null || !payment.succeeded()) {
+                    return;
+                }
+                paymentId = payment.paymentId();
+            }
+            paymentClient.refund(paymentId, REFUND_REASON);
+        } catch (RestClientException e) {
+            throw new ServiceUnavailableException("payment-service", e);
+        }
+    }
+
+    private PaymentResponse findPaymentQuietly(UUID orderId) {
+        try {
+            return paymentClient.findByOrder(orderId);
+        } catch (RestClientException e) {
+            return null;
         }
     }
 
