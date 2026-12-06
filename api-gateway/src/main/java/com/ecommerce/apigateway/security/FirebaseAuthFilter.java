@@ -37,8 +37,8 @@ public class FirebaseAuthFilter implements WebFilter, Ordered {
     /** Cai accesibile fara token. */
     private static final List<String> PUBLIC_PATHS = List.of("/actuator/health", "/actuator/info");
 
-    /** Catalogul se poate rasfoi fara cont, dar doar pentru citire. */
-    private static final List<String> PUBLIC_GET_PREFIXES = List.of("/api/products", "/api/categories");
+    /** Catalogul si stocul produselor se pot vedea fara cont, dar doar pentru citire. */
+    private static final List<String> PUBLIC_GET_PREFIXES = List.of("/api/products", "/api/categories", "/api/inventory");
 
     /** Cai GET de sub prefixele publice care au nevoie de utilizator (produsele vanzatorului logat). */
     private static final List<String> PRIVATE_GET_PATHS = List.of("/api/products/mine");

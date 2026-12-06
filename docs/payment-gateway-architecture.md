@@ -11,6 +11,7 @@ flowchart LR
     Client -- "HTTP + Bearer token Firebase" --> GW["api-gateway<br/>:8080, singurul port public"]
     GW -- "verifyIdToken" --> FB["Firebase Auth"]
     GW -- "/api/products/**, /api/categories/**" --> PS["product-service"]
+    GW -- "/api/inventory/**" --> INV["inventory-service"]
     GW -- "/api/orders/**" --> OS["order-service"]
     GW -- "/api/payments/**" --> PAY["payment-service"]
     GW -- "/api/notifications/**" --> NS["notification-service"]
@@ -33,14 +34,14 @@ flowchart LR
 | Rutare statică / Eureka | Rutele gateway-ului indică numele containerelor (ex. `http://payment-service:8086`) și pot fi suprascrise prin variabile de mediu. `EUREKA_CLIENT_ENABLED=false` până există `discovery-server`. |
 | Docker Compose + healthcheck | `payment-service` așteaptă `payments-db` healthy; `api-gateway` așteaptă cele patru servicii healthy; toate au healthcheck pe `/actuator/health`. |
 | Dockerfile optimizat | Același ca la `order-service`: multi-stage, cache Maven (BuildKit), layere Spring Boot, JRE Alpine, user non-root. Cheia Firebase nu intră în imagine (volum read-only din `./secrets`). |
-| Teste JUnit + Mockito, coverage > 60% | `payment-service`: 58 de teste, 94% din linii acoperite. `api-gateway`: 54 de teste (filtrele, configurarea Firebase, plus rutarea verificată cap-coadă cu un microserviciu fals), 84% din linii acoperite. JaCoCo oprește build-ul la `mvn verify` sub 60%. |
+| Teste JUnit + Mockito, coverage > 60% | `payment-service`: 58 de teste, 94% din linii acoperite. `api-gateway`: 60 de teste (filtrele, configurarea Firebase, plus rutarea verificată cap-coadă cu un microserviciu fals), 84% din linii acoperite. JaCoCo oprește build-ul la `mvn verify` sub 60%. |
 
 ### Decizii
 
 | Întrebare | Decizie |
 |---|---|
 | De unde vin `userId` și rolul? | Din token-ul Firebase verificat de gateway: UID-ul → `X-User-Id`, custom claim-ul `role` → `X-User-Role` (implicit `CUSTOMER`), email-ul → `X-User-Email`. |
-| Ce rute sunt publice? | `GET` pe `/api/products/**` și `/api/categories/**` (catalogul), `OPTIONS` (preflight CORS), `/actuator/health` și `/actuator/info`. Excepție: `GET /api/products/mine` (produsele vânzătorului) cere token. Restul cer token. Dacă o cerere pe o rută publică are totuși token, acesta e verificat (invalid → 401) și identitatea merge mai departe. |
+| Ce rute sunt publice? | `GET` pe `/api/products/**`, `/api/categories/**` (catalogul) și `/api/inventory/**` (stocul unui produs), `OPTIONS` (preflight CORS), `/actuator/health` și `/actuator/info`. Excepție: `GET /api/products/mine` (produsele vânzătorului) cere token. Restul cer token. Dacă o cerere pe o rută publică are totuși token, acesta e verificat (invalid → 401) și identitatea merge mai departe. |
 | Testare fără cheia Firebase | `FIREBASE_DEV_MODE=true`: gateway-ul pornește fără cheie și acceptă doar `Bearer dev-token:<userId>:<rol>`. Implicit e oprit; cu modul dev oprit și fără cheie, gateway-ul nu pornește. |
 | Plată refuzată de antifraudă | Răspuns **200** cu `status: FAILED` și `failureReason`, nu 4xx: e un rezultat normal, pe care `order-service` îl transformă în `PAYMENT_FAILED`. |
 | Retry din `order-service` | O comandă are o singură plată (index unic pe `orderId`): un al doilea `POST` pentru aceeași comandă primește plata existentă, fără a doua debitare. La două cereri simultane, cea care pierde la index primește plata câștigătoare. |
@@ -78,6 +79,7 @@ Ambele filtre sunt `WebFilter`, nu `GlobalFilter`: rulează și pentru căile f�
 | Cale | Serviciu (în Docker) | Fără token |
 |---|---|---|
 | `/api/products/**`, `/api/categories/**` | `product-service:8082` | doar `GET`, fără `/api/products/mine` |
+| `/api/inventory/**` | `inventory-service:8083` | doar `GET` (stocul); `PUT /api/inventory/{productId}/stock` cere token |
 | `/api/orders/**` | `order-service:8085` | – |
 | `/api/payments/**` | `payment-service:8086` | – |
 | `/api/notifications/**` | `notification-service:8088` | – |
@@ -187,7 +189,7 @@ Răspunsul (`PaymentResponse`): `{paymentId, orderId, userId, amount, currency, 
 
 ## 4. Ce mai e de implementat
 
-- [ ] Rute în gateway pentru `inventory-service` / `cart-service`, când au endpoint-uri publice (`/api/...`).
+- [ ] Rută în gateway pentru `cart-service`, când apare (endpoint-uri `/api/...`).
 - [ ] CORS în gateway pentru frontend (originea aplicației web).
 - [ ] `discovery-server` (Eureka), apoi `EUREKA_CLIENT_ENABLED=true` și rute `lb://nume-serviciu` în gateway.
 - [ ] Rolurile `SELLER` / `ADMIN` setate ca custom claim `role` în Firebase (din `user-service` sau dintr-un script de admin).

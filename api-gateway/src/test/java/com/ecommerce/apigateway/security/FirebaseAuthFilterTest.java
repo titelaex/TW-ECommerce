@@ -80,7 +80,7 @@ class FirebaseAuthFilterTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"/api/products", "/api/products/search", "/api/categories/telefoane"})
+    @ValueSource(strings = {"/api/products", "/api/products/search", "/api/categories/telefoane", "/api/inventory/42"})
     void catalogCanBeReadWithoutToken(String path) {
         var exchange = MockServerWebExchange.from(MockServerHttpRequest.get(path));
         filter.filter(exchange, chain).block();
@@ -91,6 +91,14 @@ class FirebaseAuthFilterTest {
     @Test
     void catalogCannotBeChangedWithoutToken() {
         var exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/api/products"));
+        filter.filter(exchange, chain).block();
+        assertEquals(HttpStatus.UNAUTHORIZED, exchange.getResponse().getStatusCode());
+        assertNull(forwarded.get());
+    }
+
+    @Test
+    void stockCannotBeChangedWithoutToken() {
+        var exchange = MockServerWebExchange.from(MockServerHttpRequest.put("/api/inventory/42/stock"));
         filter.filter(exchange, chain).block();
         assertEquals(HttpStatus.UNAUTHORIZED, exchange.getResponse().getStatusCode());
         assertNull(forwarded.get());

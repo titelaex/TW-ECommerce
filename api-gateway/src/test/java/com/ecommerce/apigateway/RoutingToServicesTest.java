@@ -46,6 +46,7 @@ class RoutingToServicesTest {
     static void pointRoutesToFakeBackend(DynamicPropertyRegistry registry) throws IOException {
         backend = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         backend.createContext("/", exchange -> {
+            exchange.getRequestBody().readAllBytes();
             received.put("path", exchange.getRequestURI().getPath());
             received.put("method", exchange.getRequestMethod());
             putIfPresent("userId", exchange.getRequestHeaders().getFirst("X-User-Id"));
@@ -60,6 +61,7 @@ class RoutingToServicesTest {
 
         String uri = "http://127.0.0.1:" + backend.getAddress().getPort();
         registry.add("PRODUCT_SERVICE_URI", () -> uri);
+        registry.add("INVENTORY_SERVICE_URI", () -> uri);
         registry.add("ORDER_SERVICE_URI", () -> uri);
         registry.add("PAYMENT_SERVICE_URI", () -> uri);
         registry.add("NOTIFICATION_SERVICE_URI", () -> uri);
@@ -98,7 +100,7 @@ class RoutingToServicesTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"/api/orders", "/api/orders/123/cancel", "/api/payments/abc",
-            "/api/notifications/unread-count", "/api/products/mine", "/api/categories/roots"})
+            "/api/notifications/unread-count", "/api/products/mine", "/api/categories/roots", "/api/inventory/p-1"})
     void everyServiceHasARoute(String path) {
         client.get().uri(path).header("Authorization", BUYER_TOKEN)
                 .exchange()
@@ -125,6 +127,36 @@ class RoutingToServicesTest {
                 .containsEntry("path", "/api/products/mine")
                 .containsEntry("userId", "seller-1")
                 .containsEntry("role", "SELLER");
+    }
+
+    @Test
+    void stockIsPublicForReadingButWithoutIdentity() {
+        client.get().uri("/api/inventory/p-1").exchange().expectStatus().isOk();
+
+        assertThat(received).containsEntry("path", "/api/inventory/p-1").doesNotContainKey("userId");
+    }
+
+    @Test
+    void stockUpdateCarriesTheSellerIdentity() {
+        client.put().uri("/api/inventory/p-1/stock")
+                .header("Authorization", "Bearer dev-token:seller-1:SELLER")
+                .header("Content-Type", "application/json")
+                .bodyValue("{\"stockQuantity\":5}")
+                .exchange()
+                .expectStatus().isOk();
+
+        assertThat(received)
+                .containsEntry("method", "PUT")
+                .containsEntry("path", "/api/inventory/p-1/stock")
+                .containsEntry("userId", "seller-1")
+                .containsEntry("role", "SELLER");
+    }
+
+    @Test
+    void stockUpdateNeedsToken() {
+        client.put().uri("/api/inventory/p-1/stock").exchange().expectStatus().isUnauthorized();
+
+        assertThat(received).isEmpty();
     }
 
     @Test
