@@ -5,6 +5,7 @@ import com.ecommerce.paymentservice.dto.PaymentResponse;
 import com.ecommerce.paymentservice.dto.RefundRequest;
 import com.ecommerce.paymentservice.service.PaymentService;
 import jakarta.validation.Valid;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -42,6 +43,11 @@ public class InternalPaymentController {
 
     @PostMapping("/{id}/refund")
     public PaymentResponse refundPayment(@PathVariable UUID id, @Valid @RequestBody RefundRequest request) {
-        return paymentService.refundPayment(id, request.reason());
+        try {
+            return paymentService.refundPayment(id, request.reason());
+        } catch (ObjectOptimisticLockingFailureException e) {
+            // alta cerere a rambursat plata chiar acum; reluat in tranzactie noua, o gaseste REFUNDED
+            return paymentService.refundPayment(id, request.reason());
+        }
     }
 }

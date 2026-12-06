@@ -157,6 +157,19 @@ class PaymentEndpointsTest {
                 .andExpect(status().isConflict());
     }
 
+    /** Doua anulari simultane: cea care pierde cursa reciteste plata, deja rambursata, si raspunde la fel. */
+    @Test
+    void refundThatLosesTheRaceReturnsTheRefundedPayment() throws Exception {
+        when(service.refundPayment(ID, "comanda anulata"))
+                .thenThrow(new ObjectOptimisticLockingFailureException("Payment", ID))
+                .thenReturn(refunded());
+
+        mvc.perform(post("/internal/payments/{id}/refund", ID).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"comanda anulata\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("REFUNDED"));
+    }
+
     @Test
     void concurrentRefundConflictIs409() throws Exception {
         when(service.refundPayment(ID, "comanda anulata"))
