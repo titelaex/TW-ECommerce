@@ -68,7 +68,36 @@ services:
       users-db:
         condition: service_healthy
 
+  # Baza proprie pentru cart-service (fara ports: nu se expune pe host)
+  carts-db:
+    image: postgres:17
+    container_name: carts-db
+    environment:
+      POSTGRES_DB: carts_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      - carts-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d carts_db"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  cart-service:
+    build: ./cart-service
+    container_name: cart-service
+    environment:
+      DB_URL: jdbc:postgresql://carts-db:5432/carts_db
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+      # De aici se iau pretul si numele produselor
+      PRODUCT_SERVICE_URL: http://product-service:8082
+    depends_on:
+      carts-db:
+        condition: service_healthy
 
 volumes:
   pgdata:
   users-data:
+  carts-data:
