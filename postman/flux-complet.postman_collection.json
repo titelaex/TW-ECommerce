@@ -1,0 +1,463 @@
+{
+  "info": {
+    "name": "TW-ECommerce - flux complet",
+    "description": "Cererile se ruleaza in ordine (Run collection), prin api-gateway, cu FIREBASE_DEV_MODE=true.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "gateway",
+      "value": "http://localhost:8080"
+    },
+    {
+      "key": "buyerToken",
+      "value": "dev-token:buyer-1:CUSTOMER"
+    },
+    {
+      "key": "sellerToken",
+      "value": "dev-token:seller-1:SELLER"
+    },
+    {
+      "key": "otherSellerToken",
+      "value": "dev-token:seller-2:SELLER"
+    },
+    {
+      "key": "adminToken",
+      "value": "dev-token:admin-1:ADMIN"
+    },
+    {
+      "key": "categoryId",
+      "value": ""
+    },
+    {
+      "key": "productId",
+      "value": ""
+    },
+    {
+      "key": "orderId",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "1. Categorie noua (admin)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('201', () => pm.response.to.have.status(201));",
+              "pm.collectionVariables.set('categoryId', pm.response.json().id);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{adminToken}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{gateway}}/api/categories",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"name\": \"Cani {{$timestamp}}\"\n}"
+        }
+      }
+    },
+    {
+      "name": "2. Produs nou (vanzator)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('201', () => pm.response.to.have.status(201));",
+              "pm.collectionVariables.set('productId', pm.response.json().id);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{sellerToken}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{gateway}}/api/products",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"title\": \"Cana\",\n  \"price\": 25.5,\n  \"categoryId\": \"{{categoryId}}\"\n}"
+        }
+      }
+    },
+    {
+      "name": "3. Stoc: 5 bucati (vanzator)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('200', () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "PUT",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{sellerToken}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{gateway}}/api/inventory/{{productId}}/stock",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"stockQuantity\": 5\n}"
+        }
+      }
+    },
+    {
+      "name": "4. Alt vanzator nu poate schimba stocul -> 403",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('403', () => pm.response.to.have.status(403));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "PUT",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{otherSellerToken}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{gateway}}/api/inventory/{{productId}}/stock",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"stockQuantity\": 999\n}"
+        }
+      }
+    },
+    {
+      "name": "5. Profilul meu (creat la primul apel)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('200', () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{buyerToken}}"
+          }
+        ],
+        "url": "{{gateway}}/api/users/me"
+      }
+    },
+    {
+      "name": "6. Adresa de livrare",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('201', () => pm.response.to.have.status(201));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{buyerToken}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{gateway}}/api/users/me/addresses",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"recipientName\": \"Ion Popescu\",\n  \"city\": \"Brasov\",\n  \"county\": \"Brasov\",\n  \"street\": \"Str. Lunga 1\",\n  \"postalCode\": \"500001\",\n  \"phone\": \"0712345678\",\n  \"defaultAddress\": true\n}"
+        }
+      }
+    },
+    {
+      "name": "7. Golesc cosul",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('204', () => pm.response.to.have.status(204));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "DELETE",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{buyerToken}}"
+          }
+        ],
+        "url": "{{gateway}}/api/cart"
+      }
+    },
+    {
+      "name": "8. Adaug 2 bucati in cos",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('200', () => pm.response.to.have.status(200));",
+              "pm.test('total 51', () => pm.expect(pm.response.json().total).to.eql(51));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{buyerToken}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{gateway}}/api/cart/items",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"productId\": \"{{productId}}\",\n  \"quantity\": 2\n}"
+        }
+      }
+    },
+    {
+      "name": "9. Checkout -> CONFIRMED",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('201', () => pm.response.to.have.status(201));",
+              "pm.test('CONFIRMED', () => pm.expect(pm.response.json().status).to.eql('CONFIRMED'));",
+              "pm.collectionVariables.set('orderId', pm.response.json().id);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{buyerToken}}"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{$guid}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{gateway}}/api/orders/checkout",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"shippingAddress\": {\n    \"fullName\": \"Ion Popescu\",\n    \"phone\": \"0712345678\",\n    \"street\": \"Str. Lunga 1\",\n    \"city\": \"Brasov\",\n    \"county\": \"Brasov\",\n    \"postalCode\": \"500001\"\n  }\n}"
+        }
+      }
+    },
+    {
+      "name": "10. Stocul a scazut la 3",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('200', () => pm.response.to.have.status(200));",
+              "pm.test('stoc 3', () => pm.expect(pm.response.json().stockQuantity).to.eql(3));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{gateway}}/api/inventory/{{productId}}"
+      }
+    },
+    {
+      "name": "11. Plata e in istoric (SUCCEEDED)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('200', () => pm.response.to.have.status(200));",
+              "pm.test('SUCCEEDED', () => pm.expect(pm.response.json().find(p => p.orderId === pm.collectionVariables.get('orderId')).status).to.eql('SUCCEEDED'));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{buyerToken}}"
+          }
+        ],
+        "url": "{{gateway}}/api/payments/my-history"
+      }
+    },
+    {
+      "name": "12. Anulez comanda",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('200', () => pm.response.to.have.status(200));",
+              "pm.test('CANCELLED', () => pm.expect(pm.response.json().status).to.eql('CANCELLED'));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{buyerToken}}"
+          }
+        ],
+        "url": "{{gateway}}/api/orders/{{orderId}}/cancel"
+      }
+    },
+    {
+      "name": "13. Banii inapoi (REFUNDED)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('200', () => pm.response.to.have.status(200));",
+              "pm.test('REFUNDED', () => pm.expect(pm.response.json().find(p => p.orderId === pm.collectionVariables.get('orderId')).status).to.eql('REFUNDED'));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{buyerToken}}"
+          }
+        ],
+        "url": "{{gateway}}/api/payments/my-history"
+      }
+    },
+    {
+      "name": "14. Stocul a revenit la 5",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('200', () => pm.response.to.have.status(200));",
+              "pm.test('stoc 5', () => pm.expect(pm.response.json().stockQuantity).to.eql(5));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{gateway}}/api/inventory/{{productId}}"
+      }
+    },
+    {
+      "name": "15. Notificarile cumparatorului",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('200', () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{buyerToken}}"
+          }
+        ],
+        "url": "{{gateway}}/api/notifications"
+      }
+    }
+  ]
+}
