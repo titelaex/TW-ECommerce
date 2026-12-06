@@ -12,6 +12,10 @@ spring:
     gateway:
       server:
         webflux:
+          httpclient:
+            connect-timeout: 2000
+            # Un serviciu blocat nu tine clientul la nesfarsit: 504 dupa acest timp.
+            response-timeout: 10s
           filter:
             json-to-grpc:
               # firebase-admin aduce io.grpc pe classpath; filtrul gRPC al gateway-ului ar pica la pornire.
@@ -20,6 +24,10 @@ spring:
             # Rutare statica: implicit numele containerelor din reteaua Docker (ca in order-service).
             # Cand exista discovery-server, uri-urile pot deveni lb://nume-serviciu.
             # Rutele /internal/** NU se expun niciodata (le blocheaza si BlockInternalRoutesFilter).
+            - id: user-service
+              uri: ${USER_SERVICE_URI:http://user-service:8081}
+              predicates:
+                - Path=/api/users/**
             - id: product-service
               uri: ${PRODUCT_SERVICE_URI:http://product-service:8082}
               predicates:
@@ -28,10 +36,17 @@ spring:
               uri: ${INVENTORY_SERVICE_URI:http://inventory-service:8083}
               predicates:
                 - Path=/api/inventory/**
+            - id: cart-service
+              uri: ${CART_SERVICE_URI:http://cart-service:8084}
+              predicates:
+                - Path=/api/cart/**
             - id: order-service
               uri: ${ORDER_SERVICE_URI:http://order-service:8085}
               predicates:
                 - Path=/api/orders/**
+              metadata:
+                # Checkout-ul apeleaza pe rand cart, inventory, payment si notification.
+                response-timeout: 40000
             - id: payment-service
               uri: ${PAYMENT_SERVICE_URI:http://payment-service:8086}
               predicates:
@@ -40,6 +55,10 @@ spring:
               uri: ${NOTIFICATION_SERVICE_URI:http://notification-service:8088}
               predicates:
                 - Path=/api/notifications/**
+
+cors:
+  # Originile frontend-ului, separate prin virgula. Implicit: porturile de dev React, Vite si Angular.
+  allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000,http://localhost:5173,http://localhost:4200}
 
 firebase:
   # JSON-ul de service account (secret, ignorat de git). Calea implicita merge cand pornesti din folderul api-gateway.

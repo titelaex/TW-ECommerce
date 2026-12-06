@@ -1,6 +1,6 @@
 package com.ecommerce.cartservice.web;
 
-import com.ecommerce.cartservice.dto.CartResponse;
+import com.ecommerce.cartservice.dto.InternalCartResponse;
 import com.ecommerce.cartservice.service.CartService;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -22,8 +22,8 @@ public class InternalCartController {
     }
 
     @GetMapping("/{userId}")
-    public CartResponse get(@PathVariable String userId) {
-        return cartService.get(userId);
+    public InternalCartResponse get(@PathVariable String userId) {
+        return InternalCartResponse.from(cartService.get(userId));
     }
 
     @DeleteMapping("/{userId}")

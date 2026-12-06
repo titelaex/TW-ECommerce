@@ -60,7 +60,9 @@ class RoutingToServicesTest {
         backend.start();
 
         String uri = "http://127.0.0.1:" + backend.getAddress().getPort();
+        registry.add("USER_SERVICE_URI", () -> uri);
         registry.add("PRODUCT_SERVICE_URI", () -> uri);
+        registry.add("CART_SERVICE_URI", () -> uri);
         registry.add("INVENTORY_SERVICE_URI", () -> uri);
         registry.add("ORDER_SERVICE_URI", () -> uri);
         registry.add("PAYMENT_SERVICE_URI", () -> uri);
@@ -100,7 +102,8 @@ class RoutingToServicesTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"/api/orders", "/api/orders/123/cancel", "/api/payments/abc",
-            "/api/notifications/unread-count", "/api/products/mine", "/api/categories/roots", "/api/inventory/p-1"})
+            "/api/notifications/unread-count", "/api/products/mine", "/api/categories/roots", "/api/inventory/p-1",
+            "/api/cart", "/api/cart/items/p-1", "/api/users/me", "/api/users/me/addresses"})
     void everyServiceHasARoute(String path) {
         client.get().uri(path).header("Authorization", BUYER_TOKEN)
                 .exchange()
@@ -155,6 +158,14 @@ class RoutingToServicesTest {
     @Test
     void stockUpdateNeedsToken() {
         client.put().uri("/api/inventory/p-1/stock").exchange().expectStatus().isUnauthorized();
+
+        assertThat(received).isEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/api/cart", "/api/users/me", "/api/users/me/addresses"})
+    void cartAndProfileNeedToken(String path) {
+        client.get().uri(path).exchange().expectStatus().isUnauthorized();
 
         assertThat(received).isEmpty();
     }

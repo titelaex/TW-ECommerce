@@ -39,11 +39,16 @@ flowchart LR
     GW --> PS["product-service"]
     GW --> CS["cart-service"]
     GW --> OS["order-service"]
+    GW --> IS
+    GW --> PAY
+    GW --> NS
 
     OS --> IS["inventory-service"]
     OS --> PAY["payment-service"]
     OS --> NS["notification-service"]
     CS --> PS
+    IS --> PS
+    OS --> CS
 
     US -. "înregistrare" .-> EU
     PS -.-> EU
@@ -59,6 +64,7 @@ flowchart LR
     CS --> DB4[(carts_db)]
     OS --> DB5[(orders_db)]
     PAY --> DB6[(payments_db)]
+    NS --> DB7[(notifications_db)]
 
     NS --> FCM["Firebase<br/>Cloud Messaging"]
     FCM -. "notificări push" .-> Client
@@ -116,7 +122,9 @@ Construiește imaginile serviciilor din `Dockerfile`-ul fiecăruia și le porne�
 - **Securitate la perimetru:** microserviciile și bazele lor **nu** au porturi publicate pe host. Din exterior (Postman / frontend) se intră doar prin `api-gateway` pe `http://localhost:8080`. În rețeaua Docker serviciile se găsesc după numele containerului (ex. `http://order-service:8085`, `orders-db:5432`).
 - **Eureka:** până apare `discovery-server`, apelurile între servicii folosesc adrese statice (numele containerelor). După aceea se pune `EUREKA_CLIENT_ENABLED=true`.
 - **api-gateway:** verifică token-ul Firebase, șterge orice `X-User-*` venit de la client și pune `X-User-Id` / `X-User-Role` din token. Refuză cu 403 orice cale `/internal/**`. Cheia de service account se pune în `secrets/firebase-service-account.json` (nu se urcă pe git). Fără cheie, doar pentru teste locale: `FIREBASE_DEV_MODE=true` în `.env` din rădăcină (copiat din [.env.example](.env.example)) și header-ul `Authorization: Bearer dev-token:<userId>:<rol>`. Dacă portul 8080 e ocupat: `GATEWAY_PORT=8081` în același `.env`.
-- Containerul `postgres` (port 5433) e baza comună veche, păstrată temporar pentru serviciile care nu au încă containerul lor propriu.
+- **Frontend (CORS):** gateway-ul acceptă cereri din browser de pe `localhost:3000`, `5173` și `4200`. Altă adresă: `CORS_ALLOWED_ORIGINS` în `.env`.
+- **user-service** folosește aceeași cheie Firebase, ca adminul să poată schimba roluri. Cu `FIREBASE_DEV_MODE=true` pornește fără ea, iar rolurile se salvează doar în `users_db`.
+- Containerul `postgres` (port 5433) e baza comună veche. Nu o mai folosește niciun serviciu, deci nu mai pornește implicit: `docker compose --profile legacy up -d postgres`.
 
 ### Doar bazele de date (serviciile rulate din IDE)
 
@@ -124,9 +132,7 @@ Construiește imaginile serviciilor din `Dockerfile`-ul fiecăruia și le porne�
 docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d orders-db notifications-db
 ```
 
-[docker-compose.dev.yml](docker-compose.dev.yml) publică bazele doar pe `127.0.0.1`: `orders-db` pe **5434**, `notifications-db` pe **5435**, cu userul și parola `postgres`. Valorile implicite din `application.yml` indică deja aceste porturi, deci serviciile merg fără configurare suplimentară. Cine vrea alt PostgreSQL copiază `.env.example` în `.env` în folderul serviciului și completează `DB_URL` / `DB_PASSWORD`.
-
-`payments-db` (pentru `payment-service`) e publicată pe **5438**: `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d payments-db`.
+[docker-compose.dev.yml](docker-compose.dev.yml) publică bazele doar pe `127.0.0.1`: `orders-db` pe **5434**, `notifications-db` pe **5435**, `products-db` pe **5436**, `inventory-db` pe **5437**, `payments-db` pe **5438**, `users-db` pe **5439**, `carts-db` pe **5440**, cu userul și parola `postgres`. Valorile implicite din `application.yml` indică deja aceste porturi, deci serviciile merg fără configurare suplimentară. Cine vrea alt PostgreSQL copiază `.env.example` în `.env` în folderul serviciului și completează `DB_URL` / `DB_PASSWORD`.
 
 ### Teste
 
@@ -135,6 +141,8 @@ cd order-service && mvn test        # sau mvn verify: oprește build-ul dacă co
 ```
 
 Testele unitare (JUnit 5 + Mockito) mock-uiesc repository-urile și clienții REST, deci nu au nevoie de PostgreSQL sau de alte servicii. Raportul de coverage JaCoCo: `target/site/jacoco/index.html`.
+
+Fluxul complet de cumpărare (categorie → produs → stoc → coș → comandă → plată → anulare cu refund), prin gateway, cu toate serviciile: [postman/flux-complet.postman_collection.json](postman/flux-complet.postman_collection.json). Cererile se rulează în ordine, cu `FIREBASE_DEV_MODE=true`.
 
 Colecția Postman pentru `order-service` și `notification-service`, cu toate cererile prin gateway: [postman/order-notification.postman_collection.json](postman/order-notification.postman_collection.json).
 

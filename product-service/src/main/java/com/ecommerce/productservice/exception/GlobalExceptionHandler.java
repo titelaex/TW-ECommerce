@@ -1,5 +1,6 @@
 package com.ecommerce.productservice.exception;
 
+import org.springframework.data.mapping.PropertyReferenceException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.web.bind.MethodArgumentNotValidException;
@@ -24,6 +25,13 @@ public class GlobalExceptionHandler {
     @ExceptionHandler({DuplicateSlugException.class, InvalidCategoryException.class})
     ProblemDetail handleConflict(RuntimeException e) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
+    }
+
+    /** ?sort= cu un camp care nu exista. */
+    @ExceptionHandler(PropertyReferenceException.class)
+    ProblemDetail handleUnknownSortField(PropertyReferenceException e) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST,
+                "Nu se poate sorta dupa campul '" + e.getPropertyName() + "'");
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)

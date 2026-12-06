@@ -10,8 +10,10 @@ Document de lucru pentru gateway și plăți. Completează [README](../README.md
 flowchart LR
     Client -- "HTTP + Bearer token Firebase" --> GW["api-gateway<br/>:8080, singurul port public"]
     GW -- "verifyIdToken" --> FB["Firebase Auth"]
+    GW -- "/api/users/**" --> US["user-service"]
     GW -- "/api/products/**, /api/categories/**" --> PS["product-service"]
     GW -- "/api/inventory/**" --> INV["inventory-service"]
+    GW -- "/api/cart/**" --> CS["cart-service"]
     GW -- "/api/orders/**" --> OS["order-service"]
     GW -- "/api/payments/**" --> PAY["payment-service"]
     GW -- "/api/notifications/**" --> NS["notification-service"]
@@ -32,9 +34,9 @@ flowchart LR
 | Punct unic de intrare | `api-gateway` e singurul container cu `ports` (`${GATEWAY_PORT:-8080}:8080`). `payment-service` și `payments-db` au doar `expose`. |
 | Securitate la perimetru | `BlockInternalRoutesFilter` refuză cu 403 orice cale cu un segment `internal`, inclusiv variante codate (`/%69nternal`), cu parametri (`/internal;x=1`) sau cu `..`. `FirebaseAuthFilter` șterge orice `X-User-*` trimis de client. |
 | Rutare statică / Eureka | Rutele gateway-ului indică numele containerelor (ex. `http://payment-service:8086`) și pot fi suprascrise prin variabile de mediu. `EUREKA_CLIENT_ENABLED=false` până există `discovery-server`. |
-| Docker Compose + healthcheck | `payment-service` așteaptă `payments-db` healthy; `api-gateway` așteaptă cele patru servicii healthy; toate au healthcheck pe `/actuator/health`. |
+| Docker Compose + healthcheck | `payment-service` așteaptă `payments-db` healthy; `api-gateway` așteaptă toate serviciile healthy; toate au healthcheck pe `/actuator/health`. |
 | Dockerfile optimizat | Același ca la `order-service`: multi-stage, cache Maven (BuildKit), layere Spring Boot, JRE Alpine, user non-root. Cheia Firebase nu intră în imagine (volum read-only din `./secrets`). |
-| Teste JUnit + Mockito, coverage > 60% | `payment-service`: 58 de teste, 94% din linii acoperite. `api-gateway`: 60 de teste (filtrele, configurarea Firebase, plus rutarea verificată cap-coadă cu un microserviciu fals), 84% din linii acoperite. JaCoCo oprește build-ul la `mvn verify` sub 60%. |
+| Teste JUnit + Mockito, coverage > 60% | `payment-service`: 59 de teste, 94% din linii acoperite. `api-gateway`: 74 de teste (filtrele, CORS, serviciu oprit, configurarea Firebase, plus rutarea verificată cap-coadă cu un microserviciu fals). JaCoCo oprește build-ul la `mvn verify` sub 60%. |
 
 ### Decizii
 
@@ -55,6 +57,9 @@ flowchart LR
 ```
 api-gateway/src/main/java/com/ecommerce/apigateway/
 ├── ApiGatewayApplication.java
+├── config/
+│   ├── CorsConfig.java                  originile frontend-ului (HIGHEST_PRECEDENCE + 5, inaintea autentificarii)
+│   └── HttpClientConfig.java            timeout DNS scurt, pentru containere oprite
 ├── security/
 │   ├── BlockInternalRoutesFilter.java   403 pe /internal/** (primul filtru, HIGHEST_PRECEDENCE)
 │   ├── FirebaseAuthFilter.java          token -> X-User-*, rute publice, dev-token (HIGHEST_PRECEDENCE + 10)
@@ -63,23 +68,28 @@ api-gateway/src/main/java/com/ecommerce/apigateway/
 │   ├── TokenVerifier.java               interfata, ca filtrul sa poata fi testat fara Firebase
 │   ├── AuthenticatedUser.java
 │   └── UserHeaders.java
-└── web/AuthController.java              GET /api/auth/me: ce utilizator a extras gateway-ul din token
+└── web/
+    ├── AuthController.java              GET /api/auth/me: ce utilizator a extras gateway-ul din token
+    └── ServiceDownHandler.java          microserviciu oprit -> 503, nu 500
 ```
 
 ### 2.2 Ce se întâmplă cu o cerere
 
 1. `BlockInternalRoutesFilter`: dacă un segment al căii, după decodare, e `internal` sau `..` → **403**, fără să mai verifice token-ul.
-2. `FirebaseAuthFilter`: șterge `X-User-*` primite de la client. O rută publică merge mai departe. Altfel cere `Authorization: Bearer <token>`: lipsă sau invalid → **401**; valid → adaugă `X-User-Id`, `X-User-Role`, `X-User-Email`.
-3. Spring Cloud Gateway rutează către microserviciu (tabelul de mai jos). Cale fără rută → **404**.
+2. `CorsWebFilter`: răspunde la preflight și adaugă header-ele CORS, inclusiv pe 401. Originile permise vin din `CORS_ALLOWED_ORIGINS` (implicit porturile de dev 3000, 5173, 4200); altă origine → **403**.
+3. `FirebaseAuthFilter`: șterge `X-User-*` primite de la client. O rută publică merge mai departe. Altfel cere `Authorization: Bearer <token>`: lipsă sau invalid → **401**; valid → adaugă `X-User-Id`, `X-User-Role`, `X-User-Email`.
+4. Spring Cloud Gateway rutează către microserviciu (tabelul de mai jos). Cale fără rută → **404**. Serviciu oprit → **503**. Serviciu care nu răspunde în 10 s (40 s pentru `/api/orders/**`) → **504**.
 
-Ambele filtre sunt `WebFilter`, nu `GlobalFilter`: rulează și pentru căile fără rută (`/internal/**`) și pentru endpoint-urile gateway-ului (`/api/auth/me`).
+Filtrele sunt `WebFilter`, nu `GlobalFilter`: rulează și pentru căile fără rută (`/internal/**`) și pentru endpoint-urile gateway-ului (`/api/auth/me`).
 
 ### 2.3 Rute
 
 | Cale | Serviciu (în Docker) | Fără token |
 |---|---|---|
+| `/api/users/**` | `user-service:8081` | – |
 | `/api/products/**`, `/api/categories/**` | `product-service:8082` | doar `GET`, fără `/api/products/mine` |
 | `/api/inventory/**` | `inventory-service:8083` | doar `GET` (stocul); `PUT /api/inventory/{productId}/stock` cere token |
+| `/api/cart/**` | `cart-service:8084` | – |
 | `/api/orders/**` | `order-service:8085` | – |
 | `/api/payments/**` | `payment-service:8086` | – |
 | `/api/notifications/**` | `notification-service:8088` | – |
@@ -182,17 +192,15 @@ Răspunsul (`PaymentResponse`): `{paymentId, orderId, userId, amount, currency, 
 ### 3.6 Contractul cu `order-service`
 
 - `PaymentClient.pay` trimite `ClientDtos.PaymentRequest(orderId, userId, amount, currency)` și citește `ClientDtos.PaymentResponse(paymentId, status, failureReason)`. Răspunsul nostru are aceleași câmpuri plus altele, pe care Jackson le ignoră. Contractul din [order-notification-architecture.md](order-notification-architecture.md) §2.6 e respectat fără modificări.
-- Pentru TODO-ul de refund din `order-service`: `POST /internal/payments/{paymentId}/refund` cu body `{"reason": "Comanda anulata"}`. Se poate repeta fără efecte în plus.
-- Pentru TODO-ul „timeout ≠ plată eșuată”: după un timeout, `GET /internal/payments/orders/{orderId}` arată dacă plata a trecut (200, cu status) sau nu a ajuns deloc (404), înainte de a elibera stocul. Și un retry pe `POST /internal/payments` e sigur, pentru că e idempotent.
+- La anularea unei comenzi plătite, `PaymentClient.refund` apelează `POST /internal/payments/{paymentId}/refund` cu body `{"reason": "Comanda anulata"}`. Se poate repeta fără efecte în plus.
+- Dacă răspunsul plății se pierde, `PaymentClient.findByOrder` întreabă: `GET /internal/payments/orders/{orderId}` arată dacă plata a trecut (200, cu status) sau nu a ajuns deloc (404), înainte de a elibera stocul. Și un retry pe `POST /internal/payments` e sigur, pentru că e idempotent.
 
 ---
 
 ## 4. Ce mai e de implementat
 
-- [ ] Rută în gateway pentru `cart-service`, când apare (endpoint-uri `/api/...`).
-- [ ] CORS în gateway pentru frontend (originea aplicației web).
 - [ ] `discovery-server` (Eureka), apoi `EUREKA_CLIENT_ENABLED=true` și rute `lb://nume-serviciu` în gateway.
-- [ ] Rolurile `SELLER` / `ADMIN` setate ca custom claim `role` în Firebase (din `user-service` sau dintr-un script de admin).
+- [ ] Primul `ADMIN`: custom claim-ul `role` trebuie pus o dată manual în Firebase (script de admin). Apoi adminul schimbă rolurile prin `PATCH /api/users/{id}/role`.
 - [ ] Flyway în loc de `ddl-auto: update`.
 
 ---

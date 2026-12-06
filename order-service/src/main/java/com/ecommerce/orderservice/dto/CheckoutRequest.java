@@ -3,6 +3,7 @@ package com.ecommerce.orderservice.dto;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 
 /**
  * Produsele nu vin de la client: order-service le citeste din cart-service,
@@ -11,11 +12,11 @@ import jakarta.validation.constraints.NotNull;
 public record CheckoutRequest(@NotNull @Valid AddressDto shippingAddress) {
 
     public record AddressDto(
-            @NotBlank String fullName,
-            @NotBlank String phone,
-            @NotBlank String street,
-            @NotBlank String city,
-            @NotBlank String county,
-            @NotBlank String postalCode) {
+            @NotBlank @Size(max = 255) String fullName,
+            @NotBlank @Size(max = 255) String phone,
+            @NotBlank @Size(max = 255) String street,
+            @NotBlank @Size(max = 255) String city,
+            @NotBlank @Size(max = 255) String county,
+            @NotBlank @Size(max = 255) String postalCode) {
     }
 }

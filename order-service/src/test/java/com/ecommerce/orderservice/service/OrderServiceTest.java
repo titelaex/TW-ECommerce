@@ -22,6 +22,7 @@ import com.ecommerce.orderservice.exception.ForbiddenException;
 import com.ecommerce.orderservice.exception.InvalidOrderStateException;
 import com.ecommerce.orderservice.exception.OrderNotFoundException;
 import com.ecommerce.orderservice.exception.OutOfStockException;
+import com.ecommerce.orderservice.exception.ProductUnavailableException;
 import com.ecommerce.orderservice.exception.ServiceUnavailableException;
 import com.ecommerce.orderservice.repository.OrderRepository;
 import org.junit.jupiter.api.BeforeEach;
@@ -33,6 +34,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
@@ -120,7 +122,12 @@ class OrderServiceTest {
     }
 
     private static CartItem item(String productId, String price, int qty) {
-        return new CartItem(productId, SELLER, "Produs " + productId, new BigDecimal(price), qty);
+        return new CartItem(productId, SELLER, "Produs " + productId, new BigDecimal(price), qty, true);
+    }
+
+    private void cartAndStockAreFine() {
+        when(cartClient.getCart(BUYER)).thenReturn(cartWith(item("p1", "10.00", 1)));
+        when(inventoryClient.reserve(any())).thenReturn(new ReservationResponse("res-1"));
     }
 
     /** O comanda existenta, adusa in starea ceruta prin tranzitii valide. */
@@ -288,6 +295,89 @@ class OrderServiceTest {
 
             assertThat(result.status()).isEqualTo(OrderStatus.CONFIRMED);
         }
+
+        @Test
+        void idempotencyKeyOfAnotherUserDoesNotRevealTheirOrder() {
+            Order foreign = existingOrder("buyer-2", OrderStatus.STOCK_RESERVED, OrderStatus.CONFIRMED);
+            when(orderRepository.findByIdempotencyKey("key-1")).thenReturn(Optional.of(foreign));
+
+            assertThatThrownBy(() -> service.checkout(BUYER, checkoutRequest, "key-1"))
+                    .isInstanceOf(ForbiddenException.class);
+        }
+
+        /** Dublu-click: ambele cereri trec de prima verificare, dar doar una salveaza comanda. */
+        @Test
+        void parallelCheckoutWithSameKeyReturnsTheOrderThatWon() {
+            Order winner = existingOrder(BUYER);
+            when(cartClient.getCart(BUYER)).thenReturn(cartWith(item("p1", "10.00", 1)));
+            when(orderRepository.findByIdempotencyKey("key-1")).thenReturn(Optional.empty(), Optional.of(winner));
+            doThrow(new DataIntegrityViolationException("idempotency_key")).when(orderRepository).save(any());
+
+            OrderResponse result = service.checkout(BUYER, checkoutRequest, "key-1");
+
+            assertThat(result.id()).isEqualTo(winner.getId());
+            verifyNoInteractions(inventoryClient, paymentClient);
+        }
+
+        @Test
+        void productDeletedMeanwhileCannotBeOrdered() {
+            when(cartClient.getCart(BUYER)).thenReturn(cartWith(item("p1", "10.00", 1),
+                    new CartItem("p2", SELLER, "Cana stearsa", new BigDecimal("5.00"), 1, false)));
+
+            assertThatThrownBy(() -> service.checkout(BUYER, checkoutRequest, null))
+                    .isInstanceOf(ProductUnavailableException.class).hasMessageContaining("Cana stearsa");
+            verify(orderRepository, never()).save(any());
+        }
+
+        /** Raspunsul platii s-a pierdut (timeout), dar banii au fost luati: comanda e platita. */
+        @Test
+        void lostPaymentResponseIsCheckedBeforeTreatingItAsFailed() {
+            cartAndStockAreFine();
+            when(paymentClient.pay(any())).thenThrow(new ResourceAccessException("Read timed out"));
+            when(paymentClient.findByOrder(any())).thenReturn(new PaymentResponse("pay-1", "SUCCEEDED", null));
+
+            OrderResponse result = service.checkout(BUYER, checkoutRequest, null);
+
+            assertThat(result.status()).isEqualTo(OrderStatus.CONFIRMED);
+            assertThat(store.get(result.id()).getPaymentId()).isEqualTo("pay-1");
+            verify(inventoryClient, never()).release(anyString());
+        }
+
+        @Test
+        void paidOrderIsConfirmedEvenIfInventoryGoesDownAfterPayment() {
+            cartAndStockAreFine();
+            when(paymentClient.pay(any())).thenReturn(new PaymentResponse("pay-1", "SUCCEEDED", null));
+            doThrow(new ResourceAccessException("down")).when(inventoryClient).confirm("res-1");
+
+            OrderResponse result = service.checkout(BUYER, checkoutRequest, null);
+
+            assertThat(result.status()).isEqualTo(OrderStatus.CONFIRMED);
+            assertThat(store.get(result.id()).getPaymentId()).isEqualTo("pay-1");
+        }
+
+        @Test
+        void failedPaymentIsRecordedEvenIfStockCannotBeReleased() {
+            cartAndStockAreFine();
+            when(paymentClient.pay(any())).thenReturn(new PaymentResponse("pay-1", "FAILED", "Card refuzat"));
+            doThrow(new ResourceAccessException("down")).when(inventoryClient).release("res-1");
+
+            assertThat(service.checkout(BUYER, checkoutRequest, null).status()).isEqualTo(OrderStatus.PAYMENT_FAILED);
+        }
+
+        @Test
+        void orderCancelledDuringPaymentIsRefunded() {
+            cartAndStockAreFine();
+            when(paymentClient.pay(any())).thenAnswer(inv -> {
+                store.get(inv.<PaymentRequest>getArgument(0).orderId()).changeStatus(OrderStatus.CANCELLED);
+                return new PaymentResponse("pay-1", "SUCCEEDED", null);
+            });
+
+            OrderResponse result = service.checkout(BUYER, checkoutRequest, null);
+
+            assertThat(result.status()).isEqualTo(OrderStatus.CANCELLED);
+            verify(paymentClient).refund(eq("pay-1"), anyString());
+            verify(notificationClient, never()).notify(anyString(), eq("ORDER_CONFIRMED"), anyMap());
+        }
     }
 
     @Nested
@@ -363,7 +453,7 @@ class OrderServiceTest {
             OrderResponse result = service.cancel(order.getId(), BUYER, ROLE_CUSTOMER);
 
             assertThat(result.status()).isEqualTo(OrderStatus.CANCELLED);
-            verify(inventoryClient).release("res-1");
+            verify(inventoryClient).returnToStock("res-1");
             verify(notificationClient).notify(eq(BUYER), eq("ORDER_CANCELLED"), anyMap());
         }
 
@@ -375,6 +465,64 @@ class OrderServiceTest {
 
             assertThat(result.status()).isEqualTo(OrderStatus.CANCELLED);
             verify(inventoryClient, never()).release(anyString());
+        }
+
+        @Test
+        void cancellingAPaidOrderRefundsTheBuyerAndReturnsTheStock() {
+            Order order = existingOrder(BUYER, OrderStatus.STOCK_RESERVED, OrderStatus.CONFIRMED);
+            order.setPaymentId("pay-1");
+
+            OrderResponse result = service.cancel(order.getId(), BUYER, ROLE_CUSTOMER);
+
+            assertThat(result.status()).isEqualTo(OrderStatus.CANCELLED);
+            verify(paymentClient).refund(eq("pay-1"), anyString());
+            verify(inventoryClient).returnToStock("res-1");
+            verify(notificationClient).notify(eq(BUYER), eq("ORDER_CANCELLED"), anyMap());
+        }
+
+        /** Fara refund comanda ramane platita, ca anularea sa poata fi reincercata. */
+        @Test
+        void orderStaysConfirmedWhenRefundFails() {
+            Order order = existingOrder(BUYER, OrderStatus.STOCK_RESERVED, OrderStatus.CONFIRMED);
+            order.setPaymentId("pay-1");
+            doThrow(new ResourceAccessException("down")).when(paymentClient).refund(anyString(), anyString());
+
+            assertThatThrownBy(() -> service.cancel(order.getId(), BUYER, ROLE_CUSTOMER))
+                    .isInstanceOf(ServiceUnavailableException.class).hasMessageContaining("payment-service");
+            assertThat(order.getStatus()).isEqualTo(OrderStatus.CONFIRMED);
+            verifyNoInteractions(inventoryClient);
+        }
+
+        @Test
+        void refundedOrderIsCancelledEvenIfStockCannotBeReturned() {
+            Order order = existingOrder(BUYER, OrderStatus.STOCK_RESERVED, OrderStatus.CONFIRMED);
+            order.setPaymentId("pay-1");
+            doThrow(new ResourceAccessException("down")).when(inventoryClient).returnToStock("res-1");
+
+            assertThat(service.cancel(order.getId(), BUYER, ROLE_CUSTOMER).status()).isEqualTo(OrderStatus.CANCELLED);
+        }
+
+        /** order-service a cazut intre plata si confirmare: comanda nu stie ca e platita, payment-service stie. */
+        @Test
+        void interruptedCheckoutThatWasPaidIsRefundedOnCancel() {
+            Order order = existingOrder(BUYER, OrderStatus.STOCK_RESERVED);
+            when(paymentClient.findByOrder(order.getId())).thenReturn(new PaymentResponse("pay-9", "SUCCEEDED", null));
+
+            service.cancel(order.getId(), BUYER, ROLE_CUSTOMER);
+
+            verify(paymentClient).refund(eq("pay-9"), anyString());
+            verify(inventoryClient).returnToStock("res-1");
+        }
+
+        /** Banii au fost inapoiati, deci comanda nu are voie sa mai poata deveni CONFIRMED din checkout-ul paralel. */
+        @Test
+        void refundedReservedOrderIsCancelledEvenIfInventoryIsDown() {
+            Order order = existingOrder(BUYER, OrderStatus.STOCK_RESERVED);
+            when(paymentClient.findByOrder(order.getId())).thenReturn(new PaymentResponse("pay-9", "SUCCEEDED", null));
+            doThrow(new ResourceAccessException("down")).when(inventoryClient).release(anyString());
+            doThrow(new ResourceAccessException("down")).when(inventoryClient).returnToStock(anyString());
+
+            assertThat(service.cancel(order.getId(), BUYER, ROLE_CUSTOMER).status()).isEqualTo(OrderStatus.CANCELLED);
         }
 
         @Test
@@ -400,6 +548,7 @@ class OrderServiceTest {
 
             assertThatThrownBy(() -> service.cancel(order.getId(), BUYER, ROLE_CUSTOMER))
                     .isInstanceOf(InvalidOrderStateException.class);
+            verifyNoInteractions(paymentClient, inventoryClient);
         }
     }
 
@@ -427,12 +576,35 @@ class OrderServiceTest {
         }
 
         @Test
-        void adminCancelThroughStatusSendsNoShippingNotification() {
+        void adminCancelThroughStatusRefundsLikeANormalCancel() {
             Order order = existingOrder(BUYER, OrderStatus.STOCK_RESERVED, OrderStatus.CONFIRMED);
+            order.setPaymentId("pay-1");
 
             service.updateStatus(order.getId(), OrderStatus.CANCELLED, "admin-1", ROLE_ADMIN);
 
-            verify(notificationClient, never()).notify(anyString(), anyString(), anyMap());
+            verify(paymentClient).refund(eq("pay-1"), anyString());
+            verify(inventoryClient).returnToStock("res-1");
+            verify(notificationClient).notify(eq(BUYER), eq("ORDER_CANCELLED"), anyMap());
+            verify(notificationClient, never()).notify(anyString(), eq("ORDER_SHIPPED"), anyMap());
+        }
+
+        @Test
+        void sellerCannotCancelTheWholeOrder() {
+            Order order = existingOrder(BUYER, OrderStatus.STOCK_RESERVED, OrderStatus.CONFIRMED);
+
+            assertThatThrownBy(() -> service.updateStatus(order.getId(), OrderStatus.CANCELLED, SELLER, ROLE_SELLER))
+                    .isInstanceOf(ForbiddenException.class);
+            assertThat(order.getStatus()).isEqualTo(OrderStatus.CONFIRMED);
+        }
+
+        /** CONFIRMED se obtine doar prin plata, nu prin PATCH. */
+        @Test
+        void orderCannotBeMarkedAsPaidByHand() {
+            Order order = existingOrder(BUYER, OrderStatus.STOCK_RESERVED);
+
+            assertThatThrownBy(() -> service.updateStatus(order.getId(), OrderStatus.CONFIRMED, SELLER, ROLE_SELLER))
+                    .isInstanceOf(InvalidOrderStateException.class);
+            assertThat(order.getStatus()).isEqualTo(OrderStatus.STOCK_RESERVED);
         }
 
         @Test

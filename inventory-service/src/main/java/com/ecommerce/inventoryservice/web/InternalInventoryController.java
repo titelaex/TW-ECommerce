@@ -37,6 +37,12 @@ public class InternalInventoryController {
         reservationService.confirm(id);
     }
 
+    @PostMapping("/{id}/return")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void returnToStock(@PathVariable UUID id) {
+        reservationService.returnToStock(id);
+    }
+
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void release(@PathVariable UUID id) {

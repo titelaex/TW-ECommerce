@@ -30,7 +30,7 @@ public class UserController {
             @RequestHeader(UserHeaders.USER_ID) String userId,
             @RequestHeader(value = UserHeaders.USER_EMAIL, required = false) String email,
             @RequestHeader(value = UserHeaders.USER_ROLE, required = false) String role) {
-        return userService.getMe(userId, email, role);
+        return ConflictRetry.run(() -> userService.getMe(userId, email, role));
     }
 
     @PutMapping("/me")
@@ -39,7 +39,7 @@ public class UserController {
             @RequestHeader(value = UserHeaders.USER_EMAIL, required = false) String email,
             @RequestHeader(value = UserHeaders.USER_ROLE, required = false) String role,
             @Valid @RequestBody UpdateProfileRequest request) {
-        return userService.updateMe(userId, email, role, request);
+        return ConflictRetry.run(() -> userService.updateMe(userId, email, role, request));
     }
 
     @PostMapping("/me/seller-request")
@@ -47,7 +47,7 @@ public class UserController {
             @RequestHeader(UserHeaders.USER_ID) String userId,
             @RequestHeader(value = UserHeaders.USER_EMAIL, required = false) String email,
             @RequestHeader(value = UserHeaders.USER_ROLE, required = false) String role) {
-        return userService.requestSeller(userId, email, role);
+        return ConflictRetry.run(() -> userService.requestSeller(userId, email, role));
     }
 
     @PatchMapping("/{id}/role")

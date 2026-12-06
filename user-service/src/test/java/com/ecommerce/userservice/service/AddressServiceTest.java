@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -32,7 +33,7 @@ class AddressServiceTest {
     private AddressService addressService;
 
     private static AddressRequest request(boolean makeDefault) {
-        return new AddressRequest("Ana Pop", "Cluj-Napoca", "Str. Memorandumului 1", "400114", "0712345678", makeDefault);
+        return new AddressRequest("Ana Pop", "Cluj-Napoca", "Cluj", "Str. Memorandumului 1", "400114", "0712345678", makeDefault);
     }
 
     private static Address existing(boolean isDefault) {
@@ -49,6 +50,7 @@ class AddressServiceTest {
         AddressResponse response = addressService.create("uid-1", request(false));
 
         assertTrue(response.defaultAddress());
+        assertEquals("Cluj", response.county());
     }
 
     @Test

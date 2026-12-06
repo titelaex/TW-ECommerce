@@ -3,6 +3,7 @@ package com.ecommerce.orderservice.client;
 import com.ecommerce.orderservice.client.dto.ClientDtos.ReservationRequest;
 import com.ecommerce.orderservice.client.dto.ClientDtos.ReservationResponse;
 import com.ecommerce.orderservice.exception.OutOfStockException;
+import org.springframework.http.ProblemDetail;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
@@ -28,7 +29,9 @@ public class InventoryClient {
                     .retrieve()
                     .body(ReservationResponse.class);
         } catch (HttpClientErrorException.Conflict e) {
-            throw new OutOfStockException(e.getResponseBodyAsString());
+            ProblemDetail problem = e.getResponseBodyAs(ProblemDetail.class);
+            throw new OutOfStockException(problem != null && problem.getDetail() != null
+                    ? problem.getDetail() : "Stoc insuficient");
         }
     }
 
@@ -40,7 +43,15 @@ public class InventoryClient {
                 .toBodilessEntity();
     }
 
-    /** Dupa plata esuata sau anulare: stocul revine disponibil. */
+    /** La anulare: produsele vandute sau doar rezervate revin in stoc. Idempotent. */
+    public void returnToStock(String reservationId) {
+        restClient.post()
+                .uri("/internal/inventory/reservations/{id}/return", reservationId)
+                .retrieve()
+                .toBodilessEntity();
+    }
+
+    /** Dupa plata esuata: stocul rezervat revine disponibil. */
     public void release(String reservationId) {
         restClient.delete()
                 .uri("/internal/inventory/reservations/{id}", reservationId)

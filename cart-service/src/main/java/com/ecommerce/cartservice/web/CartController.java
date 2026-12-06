@@ -38,7 +38,7 @@ public class CartController {
     public CartResponse addItem(
             @RequestHeader(UserHeaders.USER_ID) String userId,
             @Valid @RequestBody AddItemRequest request) {
-        return cartService.addItem(userId, request);
+        return ConflictRetry.run(() -> cartService.addItem(userId, request));
     }
 
     @PatchMapping("/items/{productId}")

@@ -23,3 +23,11 @@ services:
   inventory-db:
     ports:
       - "127.0.0.1:5437:5432"
+
+  users-db:
+    ports:
+      - "127.0.0.1:5439:5432"
+
+  carts-db:
+    ports:
+      - "127.0.0.1:5440:5432"

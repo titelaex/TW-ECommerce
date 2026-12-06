@@ -57,6 +57,14 @@ public class ProductService {
         return ProductResponse.from(product);
     }
 
+    /** Pentru celelalte servicii: intoarce si produsele dezactivate (active = false). */
+    @Transactional(readOnly = true)
+    public ProductResponse getForServices(UUID id) {
+        return productRepository.findById(id)
+                .map(ProductResponse::from)
+                .orElseThrow(() -> new ProductNotFoundException(id));
+    }
+
     @Transactional
     public ProductResponse update(UUID id, UpdateProductRequest request, String userId, String role) {
         Product product = productRepository.findByIdAndActiveTrue(id)

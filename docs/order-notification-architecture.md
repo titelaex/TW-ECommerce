@@ -1,6 +1,6 @@
 # Arhitectura: `order-service` și `notification-service`
 
-Document de lucru pentru cele două servicii. Completează [README](../README.md); contractele marcate **(de confirmat)** trebuie stabilite cu colegii care implementează celelalte servicii.
+Document de lucru pentru cele două servicii. Completează [README](../README.md).
 
 ---
 
@@ -69,7 +69,7 @@ order-service/src/main/java/com/ecommerce/orderservice/
 ├── repository/OrderRepository.java
 ├── client/                           apeluri REST către celelalte servicii
 │   ├── CartClient / InventoryClient / PaymentClient / NotificationClient
-│   └── dto/ClientDtos.java           contractele (de confirmat)
+│   └── dto/ClientDtos.java           contractele cu celelalte servicii
 ├── dto/                              CheckoutRequest, OrderResponse, UpdateStatusRequest
 └── exception/                        excepții + GlobalExceptionHandler
 ```
@@ -92,6 +92,7 @@ sequenceDiagram
     OS->>OS: există deja comandă cu cheia asta? → o returnează
     OS->>CS: GET /internal/carts/{userId}
     CS-->>OS: produse + prețuri
+    OS->>OS: produs șters între timp? → 409, fără comandă
     OS->>OS: salvează Order = PENDING
     OS->>IS: POST /internal/inventory/reservations
     alt stoc insuficient (409)
@@ -131,7 +132,7 @@ stateDiagram-v2
     STOCK_RESERVED --> PAYMENT_FAILED: plată eșuată
     STOCK_RESERVED --> CANCELLED
     CONFIRMED --> SHIPPED: vânzător / admin
-    CONFIRMED --> CANCELLED: (+ refund, TODO)
+    CONFIRMED --> CANCELLED: refund + stoc repus
     SHIPPED --> DELIVERED: vânzător / admin
     REJECTED --> [*]
     PAYMENT_FAILED --> [*]
@@ -159,22 +160,27 @@ Implementată în `OrderStatus.canTransitionTo`; `Order.changeStatus` aruncă `I
 
 | Metodă | Cale | Cine | Descriere |
 |---|---|---|---|
-| POST | `/api/orders/checkout` | cumpărător | Plasează comanda din coș. Header opțional `Idempotency-Key`. Body: `shippingAddress`. |
+| POST | `/api/orders/checkout` | cumpărător | Plasează comanda din coș. Header opțional `Idempotency-Key` (trimis de frontend, ca un dublu-click să nu facă două comenzi). Body: `shippingAddress`. |
 | GET | `/api/orders?page=0&size=10` | cumpărător | **Istoricul comenzilor**, cele mai noi primele. |
 | GET | `/api/orders/{id}` | proprietar / vânzător implicat / admin | Detaliile comenzii. |
-| POST | `/api/orders/{id}/cancel` | proprietar / admin | Anulare. |
-| PATCH | `/api/orders/{id}/status` | vânzător implicat / admin | `{"status":"SHIPPED"}` sau `DELIVERED`. |
+| POST | `/api/orders/{id}/cancel` | proprietar / admin | Anulare. Dacă e plătită: refund, apoi stocul revine. Dacă refund-ul eșuează → 503 și comanda rămâne `CONFIRMED`, ca să poată fi reîncercată. |
+| PATCH | `/api/orders/{id}/status` | vânzător implicat / admin | `{"status":"SHIPPED"}` sau `DELIVERED`. `CANCELLED` (doar admin) face același lucru ca `/cancel`; alt status → 409. |
 
-### 2.6 Contracte cu alte servicii (de confirmat)
+### 2.6 Contracte cu alte servicii
 
 | Serviciu | Apel | Request | Response |
 |---|---|---|---|
-| cart | `GET /internal/carts/{userId}` | – | `{userId, items:[{productId, sellerId, productName, unitPrice, quantity}]}` |
+| cart | `GET /internal/carts/{userId}` | – | `{userId, items:[{productId, sellerId, productName, unitPrice, quantity, available}]}` |
 | cart | `DELETE /internal/carts/{userId}` | – | 204 |
 | inventory | `POST /internal/inventory/reservations` | `{orderId, items:[{productId, quantity}]}` | `{reservationId}`; **409** dacă nu e stoc |
 | inventory | `POST /internal/inventory/reservations/{id}/confirm` | – | 204 |
-| inventory | `DELETE /internal/inventory/reservations/{id}` | – | 204 |
+| inventory | `DELETE /internal/inventory/reservations/{id}` | – | 204; **409** dacă e deja confirmată |
+| inventory | `POST /internal/inventory/reservations/{id}/return` | – | 204; produsele vândute revin în stoc (idempotent) |
 | payment | `POST /internal/payments` | `{orderId, userId, amount, currency}` | `{paymentId, status: SUCCEEDED/FAILED, failureReason}` |
+| payment | `GET /internal/payments/orders/{orderId}` | – | plata comenzii; **404** dacă nu există |
+| payment | `POST /internal/payments/{id}/refund` | `{reason}` | plata `REFUNDED` (idempotent) |
+
+Timeout la toate apelurile: 2 s conectare, 5 s răspuns. Dacă plata nu răspunde, `order-service` verifică la `payment-service` dacă a trecut, înainte de a o declara eșuată.
 
 ---
 
@@ -279,10 +285,8 @@ Cheia Firebase e **opțională**: fără ea serviciul pornește (inclusiv în `d
 ## 4. Ce mai e de implementat
 
 **order-service**
-- [ ] Confirmat contractele din §2.6 cu colegii (căi, nume de câmpuri, coduri de status, porturile cart `8084` / inventory `8083`).
-- [ ] Refund la anularea unei comenzi `CONFIRMED` (`PaymentClient.refund`) + repunere stoc.
 - [ ] Un job care expiră comenzile `STOCK_RESERVED` mai vechi de N minute și eliberează rezervarea.
-- [ ] Timeout la plată ≠ plată eșuată: plata poate să fi trecut. Ar trebui verificat statusul la `payment-service` înainte de a elibera stocul.
+- [ ] Reluarea automată a pașilor de stoc eșuați după plată / anulare (acum sunt doar în log, ca erori).
 - [ ] Endpoint pentru vânzător: comenzile care conțin produsele lui (pentru încasări).
 - [ ] Flyway în loc de `ddl-auto: update`.
 
@@ -291,7 +295,6 @@ Cheia Firebase e **opțională**: fără ea serviciul pornește (inclusiv în `d
 - [ ] (opțional) Notificări către vânzător la o comandă nouă cu produsele lui.
 
 **Comun / infrastructură**
-- [ ] `api-gateway` în `docker-compose.yml`, cu rutele `/api/orders/**` → `http://order-service:8085` și `/api/notifications/**` → `http://notification-service:8088` (fără `/internal/**`).
 - [ ] `discovery-server` (Eureka) și apoi `EUREKA_CLIENT_ENABLED=true` + rute `lb://` în gateway.
 
 ---
