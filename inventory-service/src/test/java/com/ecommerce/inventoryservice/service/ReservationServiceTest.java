@@ -180,6 +180,45 @@ class ReservationServiceTest {
         assertEquals(0, prod1.getReservedQuantity());
     }
 
+    /** Comanda platita si apoi anulata: produsele vandute revin in stoc, o singura data. */
+    @Test
+    void returnPutsSoldProductsBackInStockOnlyOnce() {
+        UUID reservationId = UUID.randomUUID();
+        StockReservation reservation = new StockReservation(UUID.randomUUID());
+        reservation.addLine("prod-1", 3);
+        InventoryItem prod1 = new InventoryItem("prod-1", "seller-1", 10);
+        prod1.reserve(3);
+        when(reservationRepository.findById(reservationId)).thenReturn(Optional.of(reservation));
+        when(inventoryItemRepository.findByProductIdInForUpdate(anyCollection())).thenReturn(List.of(prod1));
+        reservationService.confirm(reservationId);
+        assertEquals(7, prod1.getStockQuantity());
+
+        reservationService.returnToStock(reservationId);
+        reservationService.returnToStock(reservationId);
+
+        assertEquals(ReservationStatus.RELEASED, reservation.getStatus());
+        assertEquals(10, prod1.getStockQuantity());
+        assertEquals(10, prod1.availableQuantity());
+    }
+
+    /** Daca vanzarea nu a apucat sa fie confirmata, produsele sunt doar rezervate: se elibereaza, nu se adauga. */
+    @Test
+    void returnOfUnconfirmedReservationOnlyReleasesIt() {
+        UUID reservationId = UUID.randomUUID();
+        StockReservation reservation = new StockReservation(UUID.randomUUID());
+        reservation.addLine("prod-1", 3);
+        InventoryItem prod1 = new InventoryItem("prod-1", "seller-1", 10);
+        prod1.reserve(3);
+        when(reservationRepository.findById(reservationId)).thenReturn(Optional.of(reservation));
+        when(inventoryItemRepository.findByProductIdInForUpdate(anyCollection())).thenReturn(List.of(prod1));
+
+        reservationService.returnToStock(reservationId);
+
+        assertEquals(ReservationStatus.RELEASED, reservation.getStatus());
+        assertEquals(10, prod1.getStockQuantity());
+        assertEquals(0, prod1.getReservedQuantity());
+    }
+
     @Test
     void releaseRejectsConfirmedOrMissingReservation() {
         UUID confirmedId = UUID.randomUUID();

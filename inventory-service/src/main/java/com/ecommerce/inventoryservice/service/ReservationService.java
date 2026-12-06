@@ -136,6 +136,33 @@ public class ReservationService {
         reservationRepository.save(reservation);
     }
 
+    /** Comanda platita a fost anulata: produsele vandute revin in stoc. Idempotent. */
+    @Transactional
+    public void returnToStock(UUID reservationId) {
+        StockReservation reservation = reservationRepository.findById(reservationId)
+                .orElseThrow(() -> new ReservationNotFoundException(reservationId));
+        if (reservation.getStatus() != ReservationStatus.CONFIRMED) {
+            // RESERVED: confirmarea nu a mai ajuns aici, deci doar eliberam rezervarea. RELEASED: nimic de facut.
+            release(reservationId);
+            return;
+        }
+
+        List<String> productIds = reservation.getLines().stream()
+                .map(ReservationLine::getProductId)
+                .sorted()
+                .toList();
+        Map<String, InventoryItem> lockedItems = lockItems(productIds);
+        for (ReservationLine line : reservation.getLines()) {
+            InventoryItem item = lockedItems.get(line.getProductId());
+            if (item != null) {
+                item.returnSold(line.getQuantity());
+            }
+        }
+        reservation.markReleased();
+        inventoryItemRepository.saveAll(lockedItems.values());
+        reservationRepository.save(reservation);
+    }
+
     private Map<String, InventoryItem> lockItems(java.util.Collection<String> productIds) {
         return inventoryItemRepository.findByProductIdInForUpdate(productIds).stream()
                 .collect(Collectors.toMap(InventoryItem::getProductId, Function.identity()));

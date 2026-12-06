@@ -79,6 +79,15 @@ public class InventoryItem {
         this.reservedQuantity = Math.max(0, this.reservedQuantity - quantity);
     }
 
+    /** Anularea unei vanzari confirmate: produsele se intorc in stoc. */
+    public void returnSold(int quantity) {
+        this.stockQuantity += quantity;
+    }
+
+    public void assignSeller(String sellerId) {
+        this.sellerId = sellerId;
+    }
+
     public void updateStock(int newStockQuantity) {
         if (newStockQuantity < this.reservedQuantity) {
             throw new IllegalStateException(
